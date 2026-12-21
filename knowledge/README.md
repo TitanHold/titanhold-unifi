@@ -22,6 +22,7 @@ Curated, source-dated reference documentation for `unifi.ui.com`, `api.ui.com`, 
 | [parity-matrix.md](./parity-matrix.md) | Living AI tool / skill ↔ human-equivalent parity matrix |
 | [troubleshooting-and-errors.md](./troubleshooting-and-errors.md) | HTTP status playbook, Cloud Connector limits, TLS, CSRF, L3 adoption, SSH triage |
 | [websockets-and-webhooks.md](./websockets-and-webhooks.md) | Protect `WS /subscribe/events`, Access HMAC webhooks, unofficial Network WS notes |
+| [testing-without-hardware.md](./testing-without-hardware.md) | 5-tier verification guide (real-TLS Mock Lab, public OpenAPI specs, free `unifi.ui.com`, UniFi OS Server) |
 
 ## Decision Matrix: Which Surface Should I Use?
 

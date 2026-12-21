@@ -319,6 +319,7 @@ def fetch_openapi_spec(
     allowed_hosts: Sequence[str] | None = None,
     timeout_seconds: float = 25.0,
     max_bytes: int = MAX_SPEC_BYTES,
+    ca_bundle: str | None = None,
     use_env_proxies: bool = False,
 ) -> dict[str, Any]:
     """Download and validate an OpenAPI JSON spec over HTTPS (never sends API keys)."""
@@ -328,7 +329,10 @@ def fetch_openapi_spec(
         method="GET",
         headers={"Accept": "application/json", "User-Agent": "unifiuiapiai/0.1.0"},
     )
-    ctx = ssl.create_default_context()
+    try:
+        ctx = ssl.create_default_context(cafile=ca_bundle) if ca_bundle else ssl.create_default_context()
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        raise UniFiError(f"Failed to load TLS configuration: {exc}") from exc
     handlers: list[urllib.request.BaseHandler] = []
     if not use_env_proxies:
         handlers.append(urllib.request.ProxyHandler({}))

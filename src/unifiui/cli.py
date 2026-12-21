@@ -661,6 +661,39 @@ def run_protect_ws(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def run_mock_server(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
+    import time
+    from .mock_server import MockUniFiLab
+
+    parser = argparse.ArgumentParser(
+        description="Start a local real-TLS/WSS Mock UniFi Lab bound strictly to 127.0.0.1."
+    )
+    parser.add_argument("--http-port", type=int, default=0, help="Port for HTTPS/HTTP API server (0 = ephemeral).")
+    parser.add_argument("--ws-port", type=int, default=0, help="Port for WSS/WS Protect stream server (0 = ephemeral).")
+    parser.add_argument("--tls-dir", default="exports/mock-tls", help="Directory for ephemeral CA/cert files (gitignored).")
+    parser.add_argument("--no-tls", action="store_true", help="Run HTTP/WS without TLS if openssl is unavailable.")
+    parser.add_argument("--duration", type=float, help="Automatically stop after N seconds.")
+    args = parser.parse_args(argv)
+
+    with MockUniFiLab(
+        use_tls=not args.no_tls,
+        http_port=args.http_port,
+        ws_port=args.ws_port,
+        tls_dir=None if args.no_tls else args.tls_dir,
+    ) as lab:
+        print(json.dumps(lab.connection_info(), indent=2), flush=True)
+        try:
+            if args.duration is not None:
+                time.sleep(max(0.0, args.duration))
+            else:
+                while True:
+                    time.sleep(1.0)
+        except KeyboardInterrupt:
+            pass
+    return 0
+
+
 def run_mcp_server(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
@@ -698,6 +731,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("openapi", help="Search, diff, or fetch OpenAPI JSON specs.")
     sub.add_parser("webhook-verify", help="Verify UniFi Access HMAC-SHA256 webhook signature.")
     sub.add_parser("protect-ws", help="Stream local UniFi Protect WebSocket events.")
+    sub.add_parser("mock-server", help="Start local real-TLS/WSS Mock UniFi Lab (127.0.0.1).")
     sub.add_parser("mcp", help="Run the 2-tool MCP stdio server.")
 
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -729,6 +763,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_webhook_verify(rest)
         if cmd == "protect-ws":
             return run_protect_ws(rest)
+        if cmd == "mock-server":
+            return run_mock_server(rest)
         if cmd == "mcp":
             return run_mcp_server(rest)
         parser.error(f"Unknown command: {cmd}")
