@@ -1,0 +1,18 @@
+{
+  "name": "unifi-ui",
+  "displayName": "UniFi UI & API Toolkit",
+  "version": "0.1.0",
+  "description": "Skills, scripts, and knowledge base for unifi.ui.com, UniFi Site Manager API (api.ui.com), Cloud Connector proxy, local Integration APIs (Network, Protect, Access, Talk, Connect, Mobility), legacy controller APIs, SSH/CLI diagnostics, and web UI runbooks.",
+  "author": {
+    "name": "Andrew Paolucci"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/adpaolucci/unifiuiapiai"
+  },
+  "suggestedPrompts": [
+    "Audit my unifi.ui.com hosts, sites, and devices with unifi_inventory.py",
+    "Query ISP latency and packet loss across my UniFi sites using the Site Manager API",
+    "Route a read-only Network or Protect Integration API call via the Cloud Connector proxy"
+  ]
+}

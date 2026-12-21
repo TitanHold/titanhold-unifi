@@ -1,0 +1,40 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+secrets/
+
+# UniFi exports, backups, and packet/API captures
+*.unf
+*.unifi
+*.backup
+*.pcap
+*.pcapng
+captures/
+exports/
+local-inventory/
+
+# Python / uv
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+
+# Scratch / OS / editor noise
+scratch/
+tmp/
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

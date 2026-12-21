@@ -1,0 +1,112 @@
+# unifiuiapiai
+
+A dual-use standalone repository **and** Antigravity plugin containing skills, reusable Python (`uv`) scripts, cross-platform shell snippets, and curated knowledge for everything related to **`unifi.ui.com`** and the UniFi API/console ecosystem.
+
+> **Status:** Initial scaffold (`0.1.0`). Official endpoint summaries were checked against Ubiquiti documentation (`developer.ui.com`) on `2026-12-21`. Early Access (`/ea`) and firmware-specific local routes are flagged inline and may change.
+
+## What's Inside
+
+```text
+unifiuiapiai/
+├── plugin.json                # Antigravity plugin manifest (installable as a bundle)
+├── AGENTS.md                  # Workspace agent instructions & safety guardrails
+├── rules/AGENTS.md            # Plugin-scoped always-on rules
+├── .agents/skills.json        # Auto-exposes skills/ when opened as a workspace
+├── skills/                    # Progressive-disclosure Antigravity skills
+│   ├── unifi-site-manager/    # api.ui.com/v1 & /ea (whoami, hosts, sites, devices, ISP metrics, SD-WAN)
+│   ├── unifi-cloud-connector/ # Remote proxy via api.ui.com/v1/connector/consoles/{consoleId}/...
+│   ├── unifi-app-apis/        # Network, Protect (+WS), Access (:12445), Talk, Connect, Mobility
+│   ├── unifi-legacy-ssh/      # Legacy cookie+CSRF API, UniFi OS & device SSH CLI diagnostics
+│   └── unifi-web-ui/          # unifi.ui.com UI-only & browser-automation runbooks
+├── knowledge/                 # Deep reference docs, decision matrices, and security notes
+│   ├── README.md
+│   ├── site-manager-api.md
+│   ├── cloud-connector.md
+│   ├── app-apis/
+│   │   ├── network.md
+│   │   ├── protect.md
+│   │   └── access-talk-connect-mobility.md
+│   ├── legacy-and-ssh.md
+│   ├── web-ui-runbooks.md
+│   ├── auth-and-security.md
+│   └── api-changelog-and-sources.md
+├── src/unifiui/               # Zero-dependency Python 3.11+ core client & CLI
+├── scripts/                   # Ready-to-run automation scripts & shell snippets
+│   ├── unifi_health_check.py
+│   ├── unifi_inventory.py
+│   ├── unifi_isp_report.py
+│   ├── unifi_connector_proxy.py
+│   └── snippets/
+│       ├── powershell.ps1     # Windows PowerShell 5.1+ snippets
+│       └── curl.sh            # POSIX curl one-liners
+└── tests/                     # Offline stdlib unittest suite (mocked HTTP + plugin checks)
+```
+
+## Surface Selection Matrix
+
+| Task | Preferred Surface | Auth | Key Limits / Notes |
+| --- | --- | --- | --- |
+| Multi-site inventory, `whoami`, ISP metrics, SD-WAN | Site Manager API (`api.ui.com/v1`) | `X-API-Key` | Token pagination (`nextToken`); `429 Retry-After` |
+| Remote per-console Network/Protect Integration calls | Cloud Connector Proxy | `X-API-Key` | UniFi OS >= 5.0.3; 100 req/min/console; 25s timeout; 10 MB body |
+| LAN/VPN Network or Protect calls, Protect WebSocket | Local Integration API | `X-API-Key` | No cloud proxy limits; TLS cert may be self-signed |
+| Doors, users, NFC/PIN credentials, webhooks | Access Developer API (`:12445`) | `Authorization: Bearer` | Local port `12445`, `/api/v1/developer/` |
+| Mobile/cellular routing fleet | Mobility API (`api.ui.com/v1/mobility`) | `X-API-Key` | Cloud-scoped keys |
+| Unofficial fields missing from `integration/v1` | Legacy Controller API (`/proxy/network/api/s/{site}/`) | Session cookie + `X-CSRF-Token` | Unofficial; breaks across updates |
+| Adoption recovery, host thermals, diagnostics | SSH / UniFi OS CLI | SSH key / local creds | Destructive commands (`set-default`) wipe config |
+| API keys, MFA/SSO, Site Magic UI, Viewer accounts | `unifi.ui.com` Web UI | Interactive UI + MFA | No per-key read-only toggle; use Viewer role |
+
+## Quickstart
+
+### 1. Configure Environment (Optional for live calls)
+
+Copy `.env.example` to `.env` (gitignored) and populate only the variables you need:
+
+```powershell
+# Windows PowerShell 5.1
+Copy-Item .env.example .env
+```
+
+```sh
+# macOS / Linux / Git Bash
+cp .env.example .env
+```
+
+Scripts load environment variables directly and also support reading a local `.env` file (`--env-file`, defaulting to `.env` if present without overriding already-set process environment variables).
+
+### 2. Run Scripts (Offline-Safe Python 3.11+ via `uv`)
+
+```powershell
+# Check config readiness without hitting the network
+uv run --offline python scripts/unifi_health_check.py
+
+# Live identity check (requires UNIFI_API_KEY)
+uv run --offline python scripts/unifi_health_check.py --online
+
+# Fleet inventory (hosts, sites, devices) as JSON or summary table
+uv run --offline python scripts/unifi_inventory.py --format table
+uv run --offline python scripts/unifi_inventory.py --format json --console-id <HOST_ID>
+
+# ISP metrics report (5m or 1h rollup)
+uv run --offline python scripts/unifi_isp_report.py --metric-type 1h --duration 7d
+
+# Read-only Cloud Connector proxy call
+uv run --offline python scripts/unifi_connector_proxy.py --console-id <HOST_ID> --app network --path sites
+
+# Run offline tests & plugin validation
+uv run --offline python -m unittest discover -s tests -v
+```
+
+> All scripts are **read-only by default**. Mutating HTTP methods (`POST`/`PUT`/`PATCH`/`DELETE`) are blocked unless `--allow-writes` is explicitly supplied (read-only query POST routes like `/v1/isp-metrics/{type}/query` are allowlisted).
+
+### 3. Use as an Antigravity Plugin or Workspace
+
+- **As a workspace:** Open this folder directly — `.agents/skills.json` automatically registers `skills/`, and `AGENTS.md` loads workspace guardrails.
+- **As a standalone plugin:** Copy or symlink the repo root into `~/.gemini/config/plugins/unifi-ui/` (or publish/install via your plugin workflow). `plugin.json`, `rules/AGENTS.md`, and `skills/` are already laid out in native plugin format.
+
+## Roadmap Ideas
+
+- Download and diff official OpenAPI specs from `developer.ui.com` into a gitignored cache (or versioned reference summary).
+- Add a Protect WebSocket event listener script (`WS /v1/subscribe/events`).
+- Add an Access webhook signature verifier helper.
+- Add an optional read-only MCP server wrapper once live workflows stabilize.
+- Add a square SVG/PNG logo at `assets/logo.svg` referenced from `plugin.json`.
