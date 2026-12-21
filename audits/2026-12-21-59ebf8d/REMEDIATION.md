@@ -15,6 +15,7 @@
 | Wave 3 | `ae8f5551f18df79203df76be5b1e24adc2f977d543b4c8009a6bfc4bc9da93a1` | `audit.py` `UNKNOWN != HEALTHY`, `cp1252`/exception resilience, JSON-RPC 2.0, `_serialize_bounded`, `paginate` guard |
 | Wave 4 | `bcce067df741ad29bbd0ce7ea8a7173fcda789e74fd491f24505158adebe21cb` | Protect WebSocket framing/handshake/bounds, OpenAPI `$ref`/whitespace/diff, CLI parity/redaction, `pyproject.toml` |
 | Wave 5 | `c66456c491e06211de66a1159f78c84264c31bed87e052aebbac9b882219368e` | Shell/PS1 snippet hardening, doc/skill/config drift, SHA-pinned CI + runtime gates, functional tests |
+| CI Fixes | `e53e914`, `df4e6e3`, *(this commit)* | Post-push CI hardening: `ssh_diagnostics.sh` `-c` stdin passthrough (no heredoc FD 0 hijack), `curl.sh` POSIX `\r`/`\134` checks (ShellCheck clean), MCP `serve_stdio` UTF-8 BOM strip for PS 5.1 pipes, strict `shellcheck` CI gate |
 
 ## Finding-by-Finding Remediation Matrix
 
