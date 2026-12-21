@@ -5,10 +5,13 @@
       "args": [
         "run",
         "--offline",
+        "--directory",
+        "/absolute/path/to/unifiuiapiai",
         "python",
         "scripts/unifi_mcp_server.py"
       ],
       "env": {
+        "PYTHONUTF8": "1",
         "UNIFI_MCP_ALLOW_WRITES": "0"
       }
     }

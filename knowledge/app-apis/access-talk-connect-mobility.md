@@ -34,7 +34,7 @@ UniFi Access exposes a dedicated local developer server on port **`12445`** (sep
 
 ## 3. UniFi Mobility API (Cloud)
 
-- **Base URL:** `https://api.ui.com/v1/mobility`
+- **Base URL:** `https://api.ui.com/v1/mobility` (route via MCP `unifi_execute` with `surface="site_manager"`, `path="/v1/mobility/..."`)
 - **Authentication:** `X-API-Key` (cloud-scoped API key).
 - **Purpose:** Programmatic monitoring and management of UniFi mobile/cellular routing products at scale.
 - Verify exact sub-routes, pagination, and write permissions in the live `developer.ui.com` Mobility docs before scripting against production routers.
