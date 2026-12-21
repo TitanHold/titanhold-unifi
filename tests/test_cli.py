@@ -45,6 +45,17 @@ class TestCliAndScripts(unittest.TestCase):
         self.assertIn("avgLatency=15.0ms", out)
         self.assertIn("avgPacketLoss=0.50%", out)
         self.assertIn("avgUptime=99.50%", out)
+        # Non-finite and boolean metrics are ignored cleanly
+        bad_fixture = {
+            "data": [
+                {
+                    "siteId": "s2",
+                    "periods": [{"data": {"wan": {"avgLatency": float("nan"), "packetLoss": False, "uptime": True}}}],
+                }
+            ]
+        }
+        bad_out = summarize_isp_metrics(bad_fixture)
+        self.assertIn("avgLatency=n/a, avgPacketLoss=n/a, avgUptime=n/a", bad_out)
 
     def test_scripts_run_offline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

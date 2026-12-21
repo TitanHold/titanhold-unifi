@@ -43,9 +43,22 @@ class EndpointRecord:
         }
 
 
-def load_openapi_spec(path: str | Path) -> dict[str, Any]:
-    """Load an OpenAPI JSON document from disk."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+def load_openapi_spec(path: str | Path, *, max_bytes: int = MAX_SPEC_BYTES) -> dict[str, Any]:
+    """Load an OpenAPI JSON document from disk with size cap and UTF-8 validation."""
+    spec_path = Path(path)
+    try:
+        size = spec_path.stat().st_size
+        if size > max_bytes:
+            raise UniFiError(
+                f"OpenAPI spec '{path}' exceeded maximum size limit ({max_bytes} bytes)."
+            )
+        raw_text = spec_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UniFiError(f"Failed reading OpenAPI JSON document at '{path}': {exc}") from exc
+    try:
+        data = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise UniFiError(f"Invalid JSON in OpenAPI document at '{path}': {exc.msg}") from exc
     if not isinstance(data, dict) or not isinstance(data.get("paths"), dict):
         raise UniFiError(f"Invalid OpenAPI JSON document at '{path}': missing object 'paths'.")
     return data

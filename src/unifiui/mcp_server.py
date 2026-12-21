@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -74,7 +75,10 @@ def _clamp_float(value: Any, default: float, minimum: float, maximum: float) -> 
         return default
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"Expected number, got {type(value).__name__}.")
-    return max(minimum, min(maximum, float(value)))
+    num = float(value)
+    if not math.isfinite(num):
+        raise ValueError("Expected finite number.")
+    return max(minimum, min(maximum, num))
 
 
 def _default_repo_root() -> Path:
@@ -98,18 +102,51 @@ def _safe_within(base: Path, candidate: Path) -> bool:
 
 
 def _serialize_bounded(payload: dict[str, Any], *, secrets: tuple[str, ...] = (), limit: int = MAX_OUTPUT_CHARS) -> str:
-    text = json.dumps(payload, indent=2, ensure_ascii=False)
-    text = redact_secret(text, secrets)
+    text = redact_secret(json.dumps(payload, indent=2, ensure_ascii=False), secrets)
     if len(text) <= limit:
         return text
-    envelope = {
+    base_envelope: dict[str, Any] = {
         "status": payload.get("status", "ok"),
         "truncated": True,
         "original_chars": len(text),
         "max_chars": limit,
-        "preview": text[: max(1000, limit - 500)],
+        "preview": "",
     }
-    return redact_secret(json.dumps(envelope, indent=2, ensure_ascii=False), secrets)
+    empty_encoded = redact_secret(json.dumps(base_envelope, indent=2, ensure_ascii=False), secrets)
+    if len(empty_encoded) >= limit:
+        return empty_encoded[:limit]
+    lo, hi = 0, len(text)
+    best = empty_encoded
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        base_envelope["preview"] = text[:mid]
+        candidate = redact_secret(json.dumps(base_envelope, indent=2, ensure_ascii=False), secrets)
+        if len(candidate) <= limit:
+            best = candidate
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return best
+
+
+def _is_valid_jsonrpc_id(value: Any) -> bool:
+    if value is None or isinstance(value, str):
+        return True
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return True
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return False
+
+
+def _configure_utf8_stream(stream: TextIO) -> None:
+    if hasattr(stream, "reconfigure"):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+        except (OSError, ValueError, AttributeError):
+            pass
 
 
 @dataclass
@@ -124,6 +161,7 @@ class UniFiMCPServer:
     allow_custom_cloud_host: bool = False
     use_env_proxies: bool = False
     transport_factory: Callable[[str], Transport | None] | None = None
+    negotiated_protocol_version: str = DEFAULT_PROTOCOL_VERSION
 
     def _all_secrets(self) -> tuple[str, ...]:
         vals = (
@@ -331,7 +369,7 @@ class UniFiMCPServer:
                     continue
                 try:
                     spec = load_openapi_spec(spec_file)
-                except (OSError, json.JSONDecodeError, UniFiError) as exc:
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError, UniFiError) as exc:
                     spec_errors.append(f"{spec_file.name}: {exc}")
                     continue
                 specs_loaded.append(spec_file.name)
@@ -372,7 +410,7 @@ class UniFiMCPServer:
                     continue
                 try:
                     lines = md_file.read_text(encoding="utf-8").splitlines()
-                except OSError:
+                except (OSError, UnicodeDecodeError):
                     continue
                 heading = rel
                 for lineno, line in enumerate(lines, start=1):
@@ -461,6 +499,12 @@ class UniFiMCPServer:
         paginate = args.get("paginate", False)
         if not isinstance(paginate, bool):
             return {"status": "error", "error": "paginate must be a boolean."}, True
+        if paginate and (surface != "site_manager" or method != "GET"):
+            return {
+                "status": "error",
+                "surface": surface,
+                "error": "paginate=true is only supported for GET requests on surface='site_manager'.",
+            }, True
 
         params = args.get("params")
         if params is not None and not isinstance(params, Mapping):
@@ -689,7 +733,7 @@ class UniFiMCPServer:
 
     # --- JSON-RPC 2.0 protocol dispatcher ---
 
-    def handle_message(self, message: Any) -> dict[str, Any] | None:
+    def _handle_single_message(self, message: Any) -> dict[str, Any] | None:
         if not isinstance(message, Mapping):
             return {
                 "jsonrpc": "2.0",
@@ -697,12 +741,26 @@ class UniFiMCPServer:
                 "error": {"code": -32600, "message": "Invalid Request: expected JSON object."},
             }
 
-        msg_id = message.get("id")
         is_notification = "id" not in message
+        msg_id = message.get("id")
+        if not is_notification and not _is_valid_jsonrpc_id(msg_id):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request: invalid 'id' type."},
+            }
+
+        if message.get("jsonrpc") != "2.0":
+            return {
+                "jsonrpc": "2.0",
+                "id": None if is_notification else msg_id,
+                "error": {"code": -32600, "message": "Invalid Request: 'jsonrpc' must be '2.0'."},
+            }
+
         method = message.get("method")
         params = message.get("params")
 
-        if not isinstance(method, str):
+        if not isinstance(method, str) or not method:
             if is_notification:
                 return None
             return {
@@ -711,48 +769,84 @@ class UniFiMCPServer:
                 "error": {"code": -32600, "message": "Invalid Request: missing string 'method'."},
             }
 
-        # Ignore notifications (no response permitted in JSON-RPC 2.0).
-        if is_notification or method.startswith("notifications/"):
+        # Only suppress responses when 'id' is omitted (never drop requests carrying an 'id').
+        if is_notification:
             return None
 
-        if method == "initialize":
-            req_version = params.get("protocolVersion") if isinstance(params, Mapping) else None
-            negotiated = (
-                req_version if req_version in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
-            )
-            return {
-                "jsonrpc": "2.0",
-                "id": msg_id,
-                "result": {
-                    "protocolVersion": negotiated,
-                    "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
-                },
-            }
-
-        if method == "ping":
-            return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
-
-        if method == "tools/list":
-            return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": self.tool_definitions()}}
-
-        if method == "tools/call":
-            if not isinstance(params, Mapping) or not isinstance(params.get("name"), str):
+        try:
+            if method == "initialize":
+                req_version = params.get("protocolVersion") if isinstance(params, Mapping) else None
+                negotiated = (
+                    req_version if req_version in SUPPORTED_PROTOCOL_VERSIONS else DEFAULT_PROTOCOL_VERSION
+                )
+                self.negotiated_protocol_version = negotiated
                 return {
                     "jsonrpc": "2.0",
                     "id": msg_id,
-                    "error": {"code": -32602, "message": "Invalid params: expected {name, arguments?}."},
+                    "result": {
+                        "protocolVersion": negotiated,
+                        "capabilities": {"tools": {"listChanged": False}},
+                        "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
+                    },
                 }
-            result = self.call_tool(params["name"], params.get("arguments"))
-            return {"jsonrpc": "2.0", "id": msg_id, "result": result}
 
-        return {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "error": {"code": -32601, "message": f"Method not found: {method}"},
-        }
+            if method == "ping":
+                return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+
+            if method == "tools/list":
+                return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": self.tool_definitions()}}
+
+            if method == "tools/call":
+                if not isinstance(params, Mapping) or not isinstance(params.get("name"), str):
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": msg_id,
+                        "error": {"code": -32602, "message": "Invalid params: expected {name, arguments?}."},
+                    }
+                result = self.call_tool(params["name"], params.get("arguments"))
+                return {"jsonrpc": "2.0", "id": msg_id, "result": result}
+
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32601, "message": f"Method not found: {method}"},
+            }
+        except Exception as exc:  # noqa: BLE001 - keep MCP stdio server alive with redacted error
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {
+                    "code": -32603,
+                    "message": redact_secret(f"Internal error: {exc}", self._all_secrets()),
+                },
+            }
+
+    def handle_message(self, message: Any) -> dict[str, Any] | list[dict[str, Any]] | None:
+        if isinstance(message, list):
+            if not message:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Invalid Request: empty batch array."},
+                }
+            if self.negotiated_protocol_version != "2025-03-26":
+                return {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": f"Invalid Request: JSON-RPC batching not supported under {self.negotiated_protocol_version}.",
+                    },
+                }
+            responses = [resp for item in message if (resp := self._handle_single_message(item)) is not None]
+            return responses or None
+        return self._handle_single_message(message)
 
     def serve_stdio(self, stdin: TextIO | None = None, stdout: TextIO | None = None) -> int:
+        if stdin is None:
+            _configure_utf8_stream(sys.stdin)
+        if stdout is None:
+            _configure_utf8_stream(sys.stdout)
         in_stream = sys.stdin if stdin is None else stdin
         out_stream = sys.stdout if stdout is None else stdout
 
