@@ -877,7 +877,7 @@ class UniFiMCPServer:
         out_stream = sys.stdout if stdout is None else stdout
 
         for raw_line in in_stream:
-            line = raw_line.strip()
+            line = raw_line.lstrip("\ufeff").strip()
             if not line:
                 continue
             try:

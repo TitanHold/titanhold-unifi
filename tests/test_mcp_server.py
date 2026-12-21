@@ -86,7 +86,7 @@ class TestMCPServer(unittest.TestCase):
 
     def test_serve_stdio_handles_parse_error(self) -> None:
         srv = self._make_server()
-        stdin = io.StringIO('not-json\n{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+        stdin = io.StringIO('not-json\n\ufeff{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
         stdout = io.StringIO()
         self.assertEqual(srv.serve_stdio(stdin=stdin, stdout=stdout), 0)
         lines = [json.loads(line) for line in stdout.getvalue().splitlines()]

@@ -6,9 +6,10 @@
 # Secrets are passed via curl stdin config (-K -), never in process argv/ps.
 
 _unifi_reject_ctl() {
+  _cr="$(printf '\r')"
   case "$1" in
     *'
-'*|*''*)
+'*|*"${_cr}"*)
       printf '%s\n' "ERROR: $2 contains control characters." >&2
       return 1
       ;;
@@ -39,7 +40,7 @@ _unifi_validate_id() {
 _unifi_validate_subpath() {
   _sp="${1#/}"
   case "${_sp}" in
-    ""|*'\\'*|*'?'*|*'#'*|*//*|*"/./"*|*"/../"*|"./"*|"../"*|*"/."|*"/.."|"."|"..")
+    ""|*'\'*|*'?'*|*'#'*|*//*|*"/./"*|*"/../"*|"./"*|"../"*|*"/."|*"/.."|"."|"..")
       printf '%s\n' "ERROR: Invalid subpath." >&2
       return 1
       ;;
@@ -186,7 +187,7 @@ unifi_legacy_get() {
     _unifi_validate_subpath "${subpath}"
     cookie_jar="$(mktemp)"
     hdr_file="$(mktemp)"
-    trap 'rm -f "${cookie_jar}" "${hdr_file}"' EXIT INT TERM
+    trap 'rm -f -- "${cookie_jar}" "${hdr_file}"' EXIT INT TERM
 
     set -- -fsSL
     if [ -n "${UNIFI_CA_BUNDLE:-}" ]; then

@@ -26,6 +26,9 @@ jobs:
           sh -n scripts/snippets/ssh_diagnostics.sh
           if command -v shellcheck >/dev/null 2>&1; then
             shellcheck -s sh scripts/snippets/curl.sh scripts/snippets/ssh_diagnostics.sh
+          else
+            echo "shellcheck not installed" >&2
+            exit 1
           fi
       - name: Verify no UTF-8 BOM
         run: |

@@ -118,8 +118,9 @@ class TestRepoStructure(unittest.TestCase):
         )
         # Always verify the embedded Python JSON redactor logic on every OS (including Windows)
         ssh_text = (ROOT / "scripts" / "snippets" / "ssh_diagnostics.sh").read_text(encoding="utf-8")
-        self.assertIn("<<'PYEOF'", ssh_text)
-        py_block = ssh_text.split("<<'PYEOF'\n", 1)[1].split("\nPYEOF", 1)[0]
+        self.assertIn("# UNIFI_REDACT_PY_START", ssh_text)
+        self.assertIn("# UNIFI_REDACT_PY_END", ssh_text)
+        py_block = ssh_text.split("# UNIFI_REDACT_PY_START\n", 1)[1].split("\n# UNIFI_REDACT_PY_END", 1)[0]
         py_red = subprocess.run(
             [sys.executable, "-c", py_block],
             input=sample,
