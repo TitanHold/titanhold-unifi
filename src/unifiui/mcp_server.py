@@ -22,9 +22,11 @@ from pathlib import Path
 import re
 import sys
 from typing import Any, Callable, Mapping, TextIO
+import urllib.parse
 
 from .client import (
     CLOUD_CONNECTOR_MAX_TIMEOUT_S,
+    DEFAULT_CLOUD_HOSTS,
     InvalidTargetError,
     ReadOnlyViolationError,
     Transport,
@@ -36,7 +38,7 @@ from .client import (
     validate_identifier,
     validate_proxy_subpath,
 )
-from .config import UniFiConfig, load_config
+from .config import UniFiConfig, load_config, load_dotenv
 from .openapi import extract_endpoints, load_openapi_spec, search_openapi_spec
 
 SERVER_NAME = "unifi-ui-mcp"
@@ -129,6 +131,8 @@ class UniFiMCPServer:
     knowledge_dir: Path
     allow_writes_env: bool = False
     allow_insecure_local: bool = False
+    allow_custom_cloud_host: bool = False
+    use_env_proxies: bool = False
     transport_factory: Callable[[str], Transport | None] | None = None
 
     def _all_secrets(self) -> tuple[str, ...]:
@@ -494,6 +498,12 @@ class UniFiMCPServer:
                 norm_path = _resolve_relative_path(raw_path, allow_prefix=("/v1/", "/ea/"))
                 if not effective_allow_writes and not is_read_only_request(method, norm_path):
                     return self._blocked_write_response(surface, method, norm_path, confirm_write), True
+                if not self.allow_custom_cloud_host:
+                    host = (urllib.parse.urlparse(self.config.api_base_url).hostname or "").rstrip(".").lower()
+                    if host not in DEFAULT_CLOUD_HOSTS:
+                        raise InvalidTargetError(
+                            f"Refusing non-default cloud host '{host}'; expected one of {sorted(DEFAULT_CLOUD_HOSTS)}."
+                        )
                 client = UniFiClient(
                     api_key=self.config.api_key,
                     base_url=self.config.api_base_url,
@@ -501,6 +511,7 @@ class UniFiMCPServer:
                     allow_writes=effective_allow_writes,
                     ca_bundle=self.config.ca_bundle or None,
                     timeout_seconds=timeout_s,
+                    use_env_proxies=self.use_env_proxies,
                     transport=self._get_transport(surface),
                 )
                 if paginate and method == "GET":
@@ -527,6 +538,12 @@ class UniFiMCPServer:
                 full_path = f"/{self.config.api_channel}/connector/consoles/{safe_console}/proxy/{app.lower()}/integration/v1/{safe_sub}"
                 if not effective_allow_writes and not is_read_only_request(method, full_path):
                     return self._blocked_write_response(surface, method, full_path, confirm_write), True
+                if not self.allow_custom_cloud_host:
+                    host = (urllib.parse.urlparse(self.config.api_base_url).hostname or "").rstrip(".").lower()
+                    if host not in DEFAULT_CLOUD_HOSTS:
+                        raise InvalidTargetError(
+                            f"Refusing non-default cloud host '{host}'; expected one of {sorted(DEFAULT_CLOUD_HOSTS)}."
+                        )
                 clamped_timeout = min(CLOUD_CONNECTOR_MAX_TIMEOUT_S, timeout_s)
                 client = UniFiClient(
                     api_key=self.config.api_key,
@@ -535,6 +552,7 @@ class UniFiMCPServer:
                     allow_writes=effective_allow_writes,
                     ca_bundle=self.config.ca_bundle or None,
                     timeout_seconds=clamped_timeout,
+                    use_env_proxies=self.use_env_proxies,
                     transport=self._get_transport(surface),
                 )
                 data = client.connector_proxy(
@@ -576,6 +594,7 @@ class UniFiMCPServer:
                     ca_bundle=self.config.ca_bundle or None,
                     insecure=self.allow_insecure_local,
                     timeout_seconds=timeout_s,
+                    use_env_proxies=self.use_env_proxies,
                     transport=self._get_transport(surface),
                 )
                 data = client.request(method, full_path, params=params, body=body, timeout=timeout_s)
@@ -603,6 +622,7 @@ class UniFiMCPServer:
                 ca_bundle=self.config.ca_bundle or None,
                 insecure=self.allow_insecure_local,
                 timeout_seconds=timeout_s,
+                use_env_proxies=self.use_env_proxies,
                 transport=self._get_transport(surface),
             )
             data = client.request(method, full_path, params=params, body=body, timeout=timeout_s)
@@ -769,20 +789,27 @@ class UniFiMCPServer:
 
 def build_server_from_env(
     *,
-    env_file: str | Path | None = ".env",
+    env_file: str | Path | None = None,
     openapi_dir: str | Path | None = None,
     knowledge_dir: str | Path | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> UniFiMCPServer:
     root = _default_repo_root()
-    cfg = load_config(env_file, environ=environ)
-    env = os.environ if environ is None else environ
-    spec_dir = Path(openapi_dir or env.get("UNIFI_OPENAPI_DIR") or (root / "exports" / "openapi"))
-    kb_dir = Path(knowledge_dir or env.get("UNIFI_KNOWLEDGE_DIR") or (root / "knowledge"))
+    base_env = os.environ if environ is None else environ
+    merged: dict[str, str] = {}
+    if env_file is not None and environ is None:
+        merged.update(load_dotenv(env_file, mutate_environ=False))
+    merged.update(base_env)
+    cfg = load_config(env_file=None, environ=merged)
+    spec_dir = Path(openapi_dir or merged.get("UNIFI_OPENAPI_DIR") or (root / "exports" / "openapi"))
+    kb_dir = Path(knowledge_dir or merged.get("UNIFI_KNOWLEDGE_DIR") or (root / "knowledge"))
+    # Security policy flags come strictly from process environment, never .env files.
     return UniFiMCPServer(
         config=cfg,
         openapi_dir=spec_dir,
         knowledge_dir=kb_dir,
-        allow_writes_env=_env_truthy("UNIFI_MCP_ALLOW_WRITES", env),
-        allow_insecure_local=_env_truthy("UNIFI_ALLOW_INSECURE_LOCAL", env),
+        allow_writes_env=_env_truthy("UNIFI_MCP_ALLOW_WRITES", base_env),
+        allow_insecure_local=_env_truthy("UNIFI_ALLOW_INSECURE_LOCAL", base_env),
+        allow_custom_cloud_host=_env_truthy("UNIFI_ALLOW_CUSTOM_CLOUD_HOST", base_env),
+        use_env_proxies=_env_truthy("UNIFI_USE_ENV_PROXY", base_env),
     )

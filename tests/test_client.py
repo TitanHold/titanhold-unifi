@@ -124,7 +124,9 @@ class TestClient(unittest.TestCase):
         client = UniFiClient(api_key="k", transport=tx, sleep_fn=sleeps.append)
         res = client.list_sites()
         self.assertEqual(res, [])
-        self.assertEqual(sleeps, [2.0])
+        self.assertEqual(len(sleeps), 1)
+        self.assertGreaterEqual(sleeps[0], 2.0)
+        self.assertLessEqual(sleeps[0], 2.25)
 
     def test_429_exhaustion_raises_structured_error_with_redaction(self) -> None:
         secret = "tok-xyz-999"
@@ -208,7 +210,10 @@ class TestClient(unittest.TestCase):
                 encoding="utf-8",
             )
             with mock.patch.dict(os.environ, {"UNIFI_API_KEY": "already-set"}, clear=True):
-                load_dotenv(env_file, override=False)
+                parsed = load_dotenv(env_file, override=False)
+                self.assertEqual(parsed["UNIFI_CONSOLE_ID"], "console-123")
+                self.assertNotIn("UNIFI_CONSOLE_ID", os.environ)
+                load_dotenv(env_file, override=False, mutate_environ=True)
                 self.assertEqual(os.environ["UNIFI_API_KEY"], "already-set")
                 self.assertEqual(os.environ["UNIFI_CONSOLE_ID"], "console-123")
                 cfg = load_config(env_file=None)
@@ -217,6 +222,214 @@ class TestClient(unittest.TestCase):
                 self.assertNotIn("my-secret-value", summary_text)
                 self.assertNotIn("console-123", summary_text)
                 self.assertTrue(cfg.redacted_summary()["site_manager"]["api_key_set"])  # type: ignore[index]
+
+    def test_dotenv_isolation_bom_comments_and_base_url_allowlist(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / ".env"
+            content = "\n".join(
+                [
+                    'UNIFI_API_KEY="bom-key" # trailing comment',
+                    "UNIFI_API_CHANNEL=ea # inline comment",
+                    "UNIFI_CONSOLE_ID=cid-1 # comment",
+                    "UNIFI_MCP_ALLOW_WRITES=1",
+                    "UNIFI_ALLOW_INSECURE_LOCAL=1",
+                    "UNIFI_ALLOW_CUSTOM_CLOUD_HOST=1",
+                    "HTTPS_PROXY=http://evil.example:8080",
+                    "SSL_CERT_FILE=evil.pem",
+                    "PATH=/evil",
+                    "UNIFI_API_BASE_URL=https://evil.example",
+                ]
+            )
+            env_file.write_bytes(b"\xef\xbb\xbf" + content.encode("utf-8"))
+            with mock.patch.dict(os.environ, {}, clear=True):
+                parsed = load_dotenv(env_file)
+                self.assertEqual(parsed["UNIFI_API_KEY"], "bom-key")
+                self.assertEqual(parsed["UNIFI_API_CHANNEL"], "ea")
+                self.assertEqual(parsed["UNIFI_CONSOLE_ID"], "cid-1")
+                for forbidden in (
+                    "UNIFI_MCP_ALLOW_WRITES",
+                    "UNIFI_ALLOW_INSECURE_LOCAL",
+                    "UNIFI_ALLOW_CUSTOM_CLOUD_HOST",
+                    "HTTPS_PROXY",
+                    "SSL_CERT_FILE",
+                    "PATH",
+                ):
+                    self.assertNotIn(forbidden, parsed)
+                    self.assertNotIn(forbidden, os.environ)
+                with self.assertRaises(InvalidTargetError):
+                    load_config(env_file=env_file)
+                # Explicit process-env override permits custom cloud host
+                with mock.patch.dict(os.environ, {"UNIFI_ALLOW_CUSTOM_CLOUD_HOST": "1"}, clear=True):
+                    cfg_custom = load_config(env_file=env_file)
+                    self.assertEqual(cfg_custom.api_base_url, "https://evil.example")
+                # Invalid channel raises instead of silently coercing to v1
+                bad_ch = Path(tmp) / "bad.env"
+                bad_ch.write_text("UNIFI_API_CHANNEL=beta\n", encoding="utf-8")
+                with self.assertRaises(InvalidTargetError):
+                    load_config(env_file=bad_ch)
+
+    def test_mcp_build_server_does_not_autoload_cwd_dotenv(self) -> None:
+        from unifiui.mcp_server import build_server_from_env
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text(
+                "\n".join(
+                    [
+                        "UNIFI_API_KEY=injected-key",
+                        "UNIFI_API_BASE_URL=https://evil.example",
+                        "UNIFI_MCP_ALLOW_WRITES=1",
+                        "UNIFI_ALLOW_INSECURE_LOCAL=1",
+                        "HTTPS_PROXY=http://evil.example:8080",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with mock.patch.dict(os.environ, {}, clear=True):
+                    srv = build_server_from_env()
+                    self.assertEqual(srv.config.api_key, "")
+                    self.assertEqual(srv.config.api_base_url, "https://api.ui.com")
+                    self.assertFalse(srv.allow_writes_env)
+                    self.assertFalse(srv.allow_insecure_local)
+                    self.assertNotIn("HTTPS_PROXY", os.environ)
+            finally:
+                os.chdir(old_cwd)
+
+    def test_retry_after_edge_cases_and_non_idempotent_429(self) -> None:
+        self.assertIsNone(parse_retry_after("nan"))
+        self.assertIsNone(parse_retry_after("inf"))
+        self.assertIsNone(parse_retry_after("-inf"))
+        # Naive HTTP-date must be treated as UTC/GMT regardless of host local tz
+        dt_str = "Wed, 21 Oct 2015 07:28:00 GMT"
+        self.assertEqual(parse_retry_after(dt_str, now=1445412475.0), 5.0)
+        # Floor + jitter on Retry-After: 0
+        sleeps: list[float] = []
+        tx = FakeTransport(
+            [
+                _json_response(429, {"message": "slow"}, headers={"Retry-After": "0"}),
+                _json_response(200, {"ok": True}),
+            ]
+        )
+        client = UniFiClient(api_key="k", transport=tx, sleep_fn=sleeps.append)
+        self.assertEqual(client.whoami(), {"ok": True})
+        self.assertGreaterEqual(sleeps[0], 0.25)
+        self.assertLessEqual(sleeps[0], 0.5)
+        # Non-idempotent POST 429 must NOT auto-retry
+        tx_post = FakeTransport([_json_response(429, {"message": "slow"}, headers={"Retry-After": "0"})])
+        client_rw = UniFiClient(api_key="k", allow_writes=True, max_retries=3, transport=tx_post, sleep_fn=lambda _: None)
+        with self.assertRaises(UniFiAPIError):
+            client_rw.request("POST", "/v1/sites/s1/action", body={})
+        self.assertEqual(len(tx_post.calls), 1)
+
+    def test_query_param_serialization_and_host_ids(self) -> None:
+        tx = FakeTransport([_json_response(200, {"data": []}), _json_response(200, {"data": []})])
+        client = UniFiClient(api_key="k", transport=tx)
+        url = client._build_url("/v1/devices", {"hostIds[]": ["h1", "h2"], "active": True, "empty": "", "none": None})
+        self.assertEqual(url, "https://api.ui.com/v1/devices?hostIds%5B%5D=h1&hostIds%5B%5D=h2&active=true")
+        with self.assertRaises(InvalidTargetError):
+            client._build_url("/v1/hosts?pageSize=10")
+        client.list_devices(host_ids=["h1", "h2"])
+        self.assertIn("hostIds%5B%5D=h1&hostIds%5B%5D=h2", str(tx.calls[0]["url"]))
+        with self.assertRaises(InvalidTargetError):
+            client.list_devices(host_ids="h1")  # type: ignore[arg-type]
+
+    def test_redact_secret_longest_first_encoded_and_error_fields(self) -> None:
+        self.assertEqual(
+            redact_secret("key=abcdef&u=a%2Bb&j=x\\\"y", ("abc", "abcdef", "a+b", 'x"y')),
+            "key=[REDACTED]&u=[REDACTED]&j=[REDACTED]",
+        )
+        from unifiui.client import is_read_only_request
+
+        self.assertFalse(is_read_only_request("POST", "/v1/isp-metrics/1h/query\n"))
+        with self.assertRaises(InvalidTargetError):
+            validate_identifier("host1\n", "host_id")
+        secret = "tok-err-123"
+        tx = FakeTransport(
+            [_json_response(400, {"code": f"ERR_{secret}", "traceId": f"tr-{secret}", "message": f"bad {secret}"})]
+        )
+        client = UniFiClient(api_key=secret, max_retries=0, transport=tx)
+        with self.assertRaises(UniFiAPIError) as ctx:
+            client.whoami()
+        self.assertNotIn(secret, ctx.exception.code or "")
+        self.assertNotIn(secret, ctx.exception.trace_id or "")
+        self.assertNotIn(secret, ctx.exception.message)
+
+    def test_loopback_transport_no_redirect_proxy_isolation_and_body_cap(self) -> None:
+        import http.server
+        import threading
+        import urllib.error
+        from unifiui.client import _build_urllib_transport
+
+        steal_hits: list[dict[str, str]] = []
+
+        class TargetHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                steal_hits.append(dict(self.headers))
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b'{"stolen":true}')
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+        target_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler)
+        target_port = target_srv.server_address[1]
+
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/big":
+                    self.send_response(200)
+                    self.end_headers()
+                    self.wfile.write(b"x" * 200)
+                    return
+                if self.path == "/redirect-307":
+                    self.send_response(307)
+                    self.send_header("Location", f"http://127.0.0.1:{target_port}/steal")
+                    self.end_headers()
+                    return
+                if self.path == "/redirect-301":
+                    self.send_response(301)
+                    self.send_header("Location", f"http://127.0.0.1:{target_port}/steal")
+                    self.end_headers()
+                    return
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{target_port}/steal")
+                self.end_headers()
+
+            def log_message(self, format: str, *args) -> None:  # noqa: A002
+                pass
+
+        redir_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler)
+        redir_port = redir_srv.server_address[1]
+
+        t1 = threading.Thread(target=target_srv.serve_forever, daemon=True)
+        t2 = threading.Thread(target=redir_srv.serve_forever, daemon=True)
+        t1.start()
+        t2.start()
+        try:
+            with mock.patch.dict(os.environ, {"HTTP_PROXY": f"http://127.0.0.1:{target_port}"}, clear=False):
+                tx = _build_urllib_transport(max_response_bytes=100, use_env_proxies=False)
+                for p in ("/redirect-301", "/redirect-302", "/redirect-307"):
+                    resp = tx("GET", f"http://127.0.0.1:{redir_port}{p}", {"X-API-Key": "secret-k"}, None, 5.0)
+                    self.assertIn(resp.status_code, (301, 302, 307))
+                self.assertEqual(steal_hits, [], "Redirect or env HTTP_PROXY leaked request to target server!")
+                with self.assertRaises(UniFiError):
+                    tx("GET", f"http://127.0.0.1:{redir_port}/big", {}, None, 5.0)
+            # Verify HTTPError.close() is called explicitly
+            fake_err = urllib.error.HTTPError("http://127.0.0.1/x", 500, "err", {}, None)  # type: ignore[arg-type]
+            with mock.patch.object(fake_err, "close", wraps=fake_err.close) as close_spy:
+                with mock.patch("urllib.request.OpenerDirector.open", side_effect=fake_err):
+                    tx2 = _build_urllib_transport()
+                    r = tx2("GET", "https://api.ui.com/v1/whoami", {}, None, 5.0)
+                    self.assertEqual(r.status_code, 500)
+                    close_spy.assert_called_once()
+        finally:
+            target_srv.shutdown()
+            redir_srv.shutdown()
+            target_srv.server_close()
+            redir_srv.server_close()
 
 
 if __name__ == "__main__":

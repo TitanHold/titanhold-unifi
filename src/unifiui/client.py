@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import timezone
 from email.utils import parsedate_to_datetime
+import http.client
 import json
+import math
 import random
 import re
 import ssl
@@ -15,13 +18,14 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_CLOUD_BASE_URL = "https://api.ui.com"
+DEFAULT_CLOUD_HOSTS = frozenset({"api.ui.com"})
 CLOUD_CONNECTOR_MAX_TIMEOUT_S = 25.0
 CLOUD_CONNECTOR_MAX_BODY_BYTES = 10 * 1024 * 1024
 MAX_RETRY_AFTER_S = 60.0
 
 _READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-_READ_ONLY_POST_PATTERN = re.compile(r"^/(?:v1|ea)/isp-metrics/(?:5m|1h)/query$")
-_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]+$")
+_READ_ONLY_POST_PATTERN = re.compile(r"^/(?:v1|ea)/isp-metrics/(?:5m|1h)/query\Z")
+_IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]+\Z")
 _ALLOWED_APPS = frozenset({"network", "protect", "access", "talk", "connect", "innerspace"})
 
 
@@ -70,12 +74,20 @@ Transport = Callable[[str, str, Mapping[str, str], bytes | None, float], RawResp
 
 
 def redact_secret(text: str, secrets: Sequence[str] = ()) -> str:
-    """Replace any non-empty secret strings inside text with [REDACTED]."""
-    out = text
+    """Replace secret strings (raw, URL-encoded, JSON-escaped) longest-first with [REDACTED]."""
+    candidates: set[str] = set()
     for secret in secrets:
-        if secret:
-            out = out.replace(secret, "[REDACTED]")
-    return out
+        if not secret:
+            continue
+        candidates.add(secret)
+        candidates.add(urllib.parse.quote(secret, safe=""))
+        candidates.add(urllib.parse.quote_plus(secret))
+        candidates.add(json.dumps(secret)[1:-1])
+    ordered = sorted((c for c in candidates if c), key=len, reverse=True)
+    if not ordered:
+        return text
+    pattern = re.compile("|".join(re.escape(c) for c in ordered))
+    return pattern.sub("[REDACTED]", text)
 
 
 def validate_https_url(url: str, *, allow_http: bool = False) -> str:
@@ -88,6 +100,10 @@ def validate_https_url(url: str, *, allow_http: bool = False) -> str:
         )
     if not parsed.netloc or not parsed.hostname:
         raise InvalidTargetError(f"URL is missing a hostname: '{cleaned}'.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise InvalidTargetError(f"Invalid port in URL '{cleaned}': {exc}") from exc
     if parsed.query or parsed.fragment or parsed.username or parsed.password:
         raise InvalidTargetError("Base URL must not contain credentials, query strings, or fragments.")
     return cleaned
@@ -95,6 +111,8 @@ def validate_https_url(url: str, *, allow_http: bool = False) -> str:
 
 def validate_identifier(value: str, label: str) -> str:
     """Validate an ID path segment to prevent traversal or URL injection."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise InvalidTargetError(f"Invalid {label}: control characters are not allowed.")
     cleaned = value.strip()
     if not cleaned or cleaned in (".", "..") or not _IDENTIFIER_PATTERN.match(cleaned):
         raise InvalidTargetError(f"Invalid {label}: expected [A-Za-z0-9._:@-]+ without path separators.")
@@ -134,13 +152,21 @@ def parse_retry_after(header_value: str | None, *, now: float | None = None) -> 
         return None
     try:
         delay = float(raw)
+        if not math.isfinite(delay):
+            return None
         return max(0.0, min(MAX_RETRY_AFTER_S, delay))
     except ValueError:
         pass
     try:
         dt = parsedate_to_datetime(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
         ref = time.time() if now is None else now
+        if not math.isfinite(ref):
+            return None
         delay = dt.timestamp() - ref
+        if not math.isfinite(delay):
+            return None
         return max(0.0, min(MAX_RETRY_AFTER_S, delay))
     except (TypeError, ValueError, OverflowError):
         return None
@@ -154,19 +180,43 @@ def _lookup_header(headers: Mapping[str, str], name: str) -> str | None:
     return None
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never follow HTTP redirects so auth headers cannot leak cross-origin or downgrade."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        raise urllib.error.HTTPError(req.full_url, code, msg, headers, fp)
+
+
+def _serialize_param_value(val: Any) -> str:
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    return str(val)
+
+
 def _build_urllib_transport(
     *,
     ca_bundle: str | None = None,
     insecure: bool = False,
     max_response_bytes: int = CLOUD_CONNECTOR_MAX_BODY_BYTES,
+    use_env_proxies: bool = False,
 ) -> Transport:
-    """Create a stdlib urllib transport enforcing TLS settings and size caps."""
-    if insecure:
-        ssl_ctx = ssl._create_unverified_context()  # noqa: SLF001 - explicit local opt-in only
-    elif ca_bundle:
-        ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
-    else:
-        ssl_ctx = ssl.create_default_context()
+    """Create a stdlib urllib transport enforcing TLS, no redirects, proxy isolation, and size caps."""
+    try:
+        if insecure:
+            ssl_ctx = ssl._create_unverified_context()  # noqa: SLF001 - explicit local opt-in only
+        elif ca_bundle:
+            ssl_ctx = ssl.create_default_context(cafile=ca_bundle)
+        else:
+            ssl_ctx = ssl.create_default_context()
+    except (OSError, ssl.SSLError, ValueError) as exc:
+        raise UniFiError(f"Failed to load TLS configuration: {exc}") from exc
+
+    handlers: list[urllib.request.BaseHandler] = []
+    if not use_env_proxies:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(urllib.request.HTTPSHandler(context=ssl_ctx))
+    handlers.append(_NoRedirectHandler())
+    opener = urllib.request.build_opener(*handlers)
 
     def _send(
         method: str,
@@ -177,23 +227,28 @@ def _build_urllib_transport(
     ) -> RawResponse:
         req = urllib.request.Request(url=url, data=body, method=method, headers=dict(headers))
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=ssl_ctx) as resp:
-                data = resp.read(max_response_bytes + 1)
-                if len(data) > max_response_bytes:
-                    raise UniFiError(
-                        f"Response body exceeded configured limit of {max_response_bytes} bytes."
+            try:
+                with opener.open(req, timeout=timeout) as resp:
+                    data = resp.read(max_response_bytes + 1)
+                    if len(data) > max_response_bytes:
+                        raise UniFiError(
+                            f"Response body exceeded configured limit of {max_response_bytes} bytes."
+                        )
+                    return RawResponse(
+                        status_code=int(resp.status),
+                        headers={k: v for k, v in resp.headers.items()},
+                        body=data,
                     )
-                return RawResponse(
-                    status_code=int(resp.status),
-                    headers={k: v for k, v in resp.headers.items()},
-                    body=data,
-                )
-        except urllib.error.HTTPError as exc:
-            err_body = exc.read(max_response_bytes) if exc.fp is not None else b""
-            hdrs = {k: v for k, v in exc.headers.items()} if exc.headers is not None else {}
-            return RawResponse(status_code=int(exc.code), headers=hdrs, body=err_body)
-        except urllib.error.URLError as exc:
-            raise UniFiError(f"Network error contacting UniFi endpoint: {exc.reason}") from exc
+            except urllib.error.HTTPError as exc:
+                try:
+                    err_body = exc.read(max_response_bytes) if exc.fp is not None else b""
+                    hdrs = {k: v for k, v in exc.headers.items()} if exc.headers is not None else {}
+                    return RawResponse(status_code=int(exc.code), headers=hdrs, body=err_body)
+                finally:
+                    exc.close()
+        except (urllib.error.URLError, http.client.HTTPException, ssl.SSLError, TimeoutError, OSError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise UniFiError(f"Network error contacting UniFi endpoint: {reason}") from exc
 
     return _send
 
@@ -215,6 +270,7 @@ class UniFiClient:
         insecure: bool = False,
         allow_http: bool = False,
         max_response_bytes: int = CLOUD_CONNECTOR_MAX_BODY_BYTES,
+        use_env_proxies: bool = False,
         transport: Transport | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -239,6 +295,7 @@ class UniFiClient:
             ca_bundle=ca_bundle,
             insecure=insecure,
             max_response_bytes=max_response_bytes,
+            use_env_proxies=use_env_proxies,
         )
 
     def __repr__(self) -> str:
@@ -266,15 +323,27 @@ class UniFiClient:
 
     def _build_url(self, path: str, params: Mapping[str, Any] | None = None) -> str:
         norm_path = path if path.startswith("/") else f"/{path}"
+        if "?" in norm_path or "#" in norm_path:
+            raise InvalidTargetError("API path must not contain query strings or fragments; pass params instead.")
         url = f"{self.base_url}{norm_path}"
         if params:
-            filtered = [
-                (k, str(v))
-                for k, v in params.items()
-                if v is not None and str(v) != ""
-            ]
+            filtered: list[tuple[str, str]] = []
+            for k, v in params.items():
+                if v is None:
+                    continue
+                if isinstance(v, (list, tuple)):
+                    for item in v:
+                        if item is None:
+                            continue
+                        s_item = _serialize_param_value(item)
+                        if s_item != "":
+                            filtered.append((k, s_item))
+                else:
+                    s_val = _serialize_param_value(v)
+                    if s_val != "":
+                        filtered.append((k, s_val))
             if filtered:
-                url = f"{url}?{urllib.parse.urlencode(filtered)}"
+                url = f"{url}?{urllib.parse.urlencode(filtered, doseq=True)}"
         return url
 
     def request(
@@ -318,13 +387,14 @@ class UniFiClient:
                     ) from exc
 
             retry_after = parse_retry_after(_lookup_header(resp.headers, "Retry-After"))
+            is_ro = is_read_only_request(verb, norm_path)
             should_retry = attempt < self.max_retries and (
-                resp.status_code == 429
+                (resp.status_code == 429 and is_ro)
                 or (verb in _READ_ONLY_METHODS and resp.status_code in (502, 503, 504))
             )
             if should_retry:
                 if retry_after is not None:
-                    delay = retry_after
+                    delay = max(0.25, retry_after) + random.uniform(0.0, 0.25)
                 else:
                     delay = min(16.0, (0.5 * (2**attempt))) + random.uniform(0.0, 0.25)
                 attempt += 1
@@ -351,11 +421,12 @@ class UniFiClient:
                 snippet = resp.body[:240].decode("utf-8", errors="replace").strip()
                 if snippet:
                     message = snippet
+        secrets = self._secrets()
         return UniFiAPIError(
             status_code=resp.status_code,
-            code=code,
-            trace_id=trace_id,
-            message=redact_secret(message, self._secrets()),
+            code=redact_secret(code, secrets) if code is not None else None,
+            trace_id=redact_secret(trace_id, secrets) if trace_id is not None else None,
+            message=redact_secret(message, secrets),
             retry_after=retry_after,
         )
 
@@ -423,7 +494,9 @@ class UniFiClient:
     ) -> list[dict[str, Any]]:
         params: dict[str, Any] = {}
         if host_ids:
-            params["hostIds[]"] = ",".join(validate_identifier(h, "host_id") for h in host_ids)
+            if isinstance(host_ids, (str, bytes)):
+                raise InvalidTargetError("host_ids must be a sequence of host ID strings, not a bare string.")
+            params["hostIds[]"] = [validate_identifier(h, "host_id") for h in host_ids]
         return list(
             self.paginate_next_token(
                 f"/{self.channel}/devices",

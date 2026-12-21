@@ -97,6 +97,27 @@ class TestOpenApiTooling(unittest.TestCase):
             validate_spec_url("https://evil.example.com/openapi.json")
         with self.assertRaises(InvalidTargetError):
             validate_spec_url("https://user:pass@developer.ui.com/openapi.json")
+        # Trailing FQDN dot normalized cleanly
+        self.assertEqual(
+            validate_spec_url("https://developer.ui.com./network/openapi.json"),
+            "https://developer.ui.com./network/openapi.json",
+        )
+
+    def test_validated_redirect_handler_blocks_evil_hops(self) -> None:
+        import urllib.request
+        from unifiui.openapi import _ValidatedRedirectHandler
+
+        handler = _ValidatedRedirectHandler(allowed_hosts=("developer.ui.com",))
+        req = urllib.request.Request("https://developer.ui.com/v1/openapi.json")
+        with self.assertRaises(InvalidTargetError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://127.0.0.1:8080/ssrf")
+        with self.assertRaises(InvalidTargetError):
+            handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/spec.json")
+        with self.assertRaises(InvalidTargetError):
+            handler.redirect_request(req, None, 302, "Found", {}, "http://developer.ui.com/downgrade.json")
+        next_req = handler.redirect_request(req, None, 302, "Found", {}, "/v2/openapi.json")
+        self.assertIsNotNone(next_req)
+        self.assertEqual(next_req.full_url, "https://developer.ui.com/v2/openapi.json")
 
     def test_cli_script_search_and_diff_offline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
