@@ -4,7 +4,7 @@
 - **Audited Commit (SHA-256 Git):** `59ebf8d6bd70fd65aac9622623c3f7e948e74beb96aff2bfe609b41039c40cae`
 - **Base HEAD Before Remediation:** `5cdb67c301a9521107dac312b4463ed9dbf53d16ce27452cda7ff8e41de11280`
 - **Original Audit Artifacts Preserved Unmodified:** [REPORT.md](./REPORT.md) · [findings.json](./findings.json) · [VERIFICATION.md](./VERIFICATION.md) · [verification.json](./verification.json)
-- **Status:** **27 / 27 IDs addressed** (`23` audit findings + `V-01`–`V-04`; `N-01`'s `LICENSE` file is intentionally **deferred** pending user license choice).
+- **Status:** **27 / 27 IDs addressed** (`23` audit findings + `V-01`–`V-04`; MIT `LICENSE` added; only live UniFi hardware wire verification remains pending hardware procurement).
 
 ## Wave Commits (`main`, SHA-256 Git)
 
@@ -43,7 +43,7 @@
 | `L-03` | Low | Wave 1 (`044a11e`) | **Fixed** | `client.py`: deduplicated/sorted `redact_secret` longest-first including URL-encoded and JSON-escaped variants; redacted `UniFiAPIError.code` and `trace_id`; replaced `$` with `\Z` in `_READ_ONLY_POST_PATTERN` and `_IDENTIFIER_PATTERN`; rejected control chars before `.strip()` in `validate_identifier`. | `test_redact_secret_longest_first_encoded_and_error_fields` |
 | `L-04` | Low | Wave 3 (`ae8f555`) | **Fixed** | `audit.py`: anchored `_SEMVER_RE` to leading product version supporting 2-part `"5.1"` and ignoring secondary kernel versions; added `base-uri 'none'; form-action 'none';` to HTML CSP. | `test_audit_unknown_never_healthy_edge_cases`, `test_mixed_severities_and_escaped_html` |
 | `L-05` | Low | Wave 5 (`c66456c`) | **Fixed** | `.github/workflows/ci.yml`: pinned `actions/checkout` (`3d3c42e5aac5ba805825da76410c181273ba90b1`) and `astral-sh/setup-uv` (`36300bab3f61b84e19f32b6bd26b7897f3c7e951`) resolved live via `gh api`; added `compileall`, `shellcheck`, Windows `cp1252` MCP check, and PS 5.1 functional assertions. | Live GitHub Actions CI run |
-| `N-01` | Nit | Wave 1 + 3 + 5 | **Fixed** *(LICENSE deferred)* | Fixed `WS /v1/subscribe/events` → `WS /subscribe/events` (`SKILL.md`, `cloud-connector.md`); added `InnerSpace` to `plugin.json` and `unifi-app-apis/SKILL.md`; documented `surface="site_manager"` for `/v1/mobility/...`; clarified `UNIFI_LEGACY_*` shell-only usage (`.env.example`, `redacted_summary()`); rejected `paginate=True` off `site_manager`/`GET`. **`LICENSE` deferred pending user choice.** | `test_doc_and_pyproject_consistency`, `test_jsonrpc_validation_batching_bounded_output_and_resilience` |
+| `N-01` | Nit | Wave 1 + 3 + 5 + MIT | **Fixed** | Fixed `WS /v1/subscribe/events` → `WS /subscribe/events` (`SKILL.md`, `cloud-connector.md`); added `InnerSpace` to `plugin.json` and `unifi-app-apis/SKILL.md`; documented `surface="site_manager"` for `/v1/mobility/...`; clarified `UNIFI_LEGACY_*` shell-only usage (`.env.example`, `redacted_summary()`); rejected `paginate=True` off `site_manager`/`GET`; added MIT `LICENSE` + `project.license = "MIT"` in `pyproject.toml`. | `test_doc_and_pyproject_consistency`, `test_jsonrpc_validation_batching_bounded_output_and_resilience` |
 | `V-01` | Medium | Wave 3 (`ae8f555`) | **Fixed** | `audit.py`: `isinstance(..., list)` guard fixes `TypeError` crash on `{"data": None}` for `isp_metrics` and `sdwan_configs`. | `test_audit_unknown_never_healthy_edge_cases` |
 | `V-02` | Low | Wave 4 (`bcce067`) | **Fixed** | `cli.py`: `run_audit --offline-fixture` (and `run_inventory --offline-fixture`) reject non-dict JSON with `UniFiError`. | `test_cli_parity_redaction_null_hardware_and_error_handling` |
 | `V-03` | Low | Wave 4 (`bcce067`) | **Fixed** | `protect_ws.py`: negative `max_events`/`duration_seconds` return before TLS handshake; duplicate `Sec-WebSocket-Accept` headers rejected. | `test_ws_crlf_bounds_and_loopback_protocol_suite` |
@@ -51,5 +51,4 @@
 
 ## Intentionally Deferred Items
 
-1. **`LICENSE` file (`N-01`):** Not created — pending explicit user license choice (e.g., MIT, Apache-2.0, proprietary/all-rights-reserved).
-2. **Live UniFi hardware / API wire verification:** Deferred per offline/read-only invariants (no live `api.ui.com` or UniFi OS endpoints contacted during remediation).
+1. **Live UniFi hardware / API wire verification:** Hardware procurement is ongoing. In the interim, see [knowledge/testing-without-hardware.md](../../knowledge/testing-without-hardware.md) for the real-TLS/WSS local Mock Lab (`scripts/unifi_mock_server.py`), live public OpenAPI specs, free `unifi.ui.com` account tests, and self-hosted UniFi OS Server options.
