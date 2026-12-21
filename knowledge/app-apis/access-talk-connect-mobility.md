@@ -1,4 +1,4 @@
-# UniFi Access, Talk, Connect & Mobility APIs
+# UniFi Access, InnerSpace, Talk, Connect, Drive, Intelligence, Carrier Fabric & Mobility
 
 **Verified:** `2026-12-21` via `developer.ui.com` documentation summaries.
 
@@ -38,3 +38,26 @@ UniFi Access exposes a dedicated local developer server on port **`12445`** (sep
 - **Authentication:** `X-API-Key` (cloud-scoped API key).
 - **Purpose:** Programmatic monitoring and management of UniFi mobile/cellular routing products at scale.
 - Verify exact sub-routes, pagination, and write permissions in the live `developer.ui.com` Mobility docs before scripting against production routers.
+
+---
+
+## 4. UniFi InnerSpace API (`integration/v1`)
+
+Verified via `developer.ui.com` summaries on `2026-12-21`. Accessible locally or remotely through Cloud Connector (`UniFi OS >= 5.0.3`, `X-API-Key`).
+
+- **Cloud Connector Base URL:** `https://api.ui.com/v1/connector/consoles/{consoleId}/proxy/innerspace/integration/v1/...`
+- **Core read endpoints:**
+  - `GET /project` — Project state (shapes, plans, products, wall types, attenuation objects in 2D/3D).
+  - `GET /floor_plans` — Floor plans with scale metrics, origins, and image URLs (supports optional `siteId` filter).
+  - `GET /access_points` — Placed access points with layout positions and status.
+  - `GET /switches` — Placed switches with positions and status.
+  - `GET /unplaced_device_inventory` — Inventory not yet placed on floor plans.
+  - `GET /assets/{planId}/{filename}` — Plan asset downloads (e.g., floor plan images).
+
+---
+
+## 5. Drive, Intelligence & Carrier Fabric Status (`2026-12-21`)
+
+- **Carrier Fabric:** Appears in official spec mirrors (`developer.ui.com`) for carrier/multi-site architectures; verify exact base URLs and access requirements directly on `developer.ui.com` before scripting.
+- **UniFi Drive (UNAS):** Storage/NAS integration relies on local console authentication or specialized local APIs rather than a standard cloud-routed developer portal namespace as of `2026-12-21`.
+- **UniFi Intelligence / AI features:** Traffic matching lists, security policies, and smart detection events live inside the **Network** (`integration/v1`) and **Protect** (`integration/v1`) APIs rather than a separate standalone `intelligence/v1` public namespace. (Community plugin suites such as `sirkirby/unifi-mcp` group Drive/Intelligence separately.)

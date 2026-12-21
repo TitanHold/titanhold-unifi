@@ -29,13 +29,16 @@ unifiuiapiai/
 │   ├── legacy-and-ssh.md
 │   ├── web-ui-runbooks.md
 │   ├── auth-and-security.md
-│   └── api-changelog-and-sources.md
-├── src/unifiui/               # Zero-dependency Python 3.11+ core client & CLI
+│   ├── api-changelog-and-sources.md
+│   ├── ecosystem-landscape.md   # Survey of public UniFi MCP, skill, CLI & IaC repos
+│   └── mcp-architecture-design.md # 2-tool (search + execute) MCP blueprint
+├── src/unifiui/               # Zero-dependency Python 3.11+ core client, OpenAPI helper & CLI
 ├── scripts/                   # Ready-to-run automation scripts & shell snippets
 │   ├── unifi_health_check.py
 │   ├── unifi_inventory.py
 │   ├── unifi_isp_report.py
 │   ├── unifi_connector_proxy.py
+│   ├── unifi_openapi_tool.py  # Search, diff, and fetch OpenAPI JSON specs
 │   └── snippets/
 │       ├── powershell.ps1     # Windows PowerShell 5.1+ snippets
 │       └── curl.sh            # POSIX curl one-liners
@@ -50,6 +53,7 @@ unifiuiapiai/
 | Remote per-console Network/Protect Integration calls | Cloud Connector Proxy | `X-API-Key` | UniFi OS >= 5.0.3; 100 req/min/console; 25s timeout; 10 MB body |
 | LAN/VPN Network or Protect calls, Protect WebSocket | Local Integration API | `X-API-Key` | No cloud proxy limits; TLS cert may be self-signed |
 | Doors, users, NFC/PIN credentials, webhooks | Access Developer API (`:12445`) | `Authorization: Bearer` | Local port `12445`, `/api/v1/developer/` |
+| Floor plans, RF layouts, placed AP/switch positions | InnerSpace API (`/proxy/innerspace/integration/v1/`) | `X-API-Key` | Local or Cloud Connector (`UniFi OS >= 5.0.3`) |
 | Mobile/cellular routing fleet | Mobility API (`api.ui.com/v1/mobility`) | `X-API-Key` | Cloud-scoped keys |
 | Unofficial fields missing from `integration/v1` | Legacy Controller API (`/proxy/network/api/s/{site}/`) | Session cookie + `X-CSRF-Token` | Unofficial; breaks across updates |
 | Adoption recovery, host thermals, diagnostics | SSH / UniFi OS CLI | SSH key / local creds | Destructive commands (`set-default`) wipe config |
@@ -92,6 +96,10 @@ uv run --offline python scripts/unifi_isp_report.py --metric-type 1h --duration 
 # Read-only Cloud Connector proxy call
 uv run --offline python scripts/unifi_connector_proxy.py --console-id <HOST_ID> --app network --path sites
 
+# Search or diff cached OpenAPI JSON specs (no API key needed)
+uv run --offline python scripts/unifi_openapi_tool.py search --spec exports/openapi/network.json --query firewall
+uv run --offline python scripts/unifi_openapi_tool.py diff --old old.json --new new.json
+
 # Run offline tests & plugin validation
 uv run --offline python -m unittest discover -s tests -v
 ```
@@ -105,7 +113,7 @@ uv run --offline python -m unittest discover -s tests -v
 
 ## Roadmap Ideas
 
-- Download and diff official OpenAPI specs from `developer.ui.com` into a gitignored cache (or versioned reference summary).
+- Build the compact 2-tool (`unifi_search` + `unifi_execute`) read-only MCP server outlined in [knowledge/mcp-architecture-design.md](./knowledge/mcp-architecture-design.md).
 - Add a Protect WebSocket event listener script (`WS /v1/subscribe/events`).
 - Add an Access webhook signature verifier helper.
 - Add an optional read-only MCP server wrapper once live workflows stabilize.

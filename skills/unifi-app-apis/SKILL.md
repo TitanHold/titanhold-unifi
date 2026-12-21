@@ -15,7 +15,8 @@ Choose the matching application surface and base URL before drafting requests or
 - **Network:** `/proxy/network/integration/v1/...` (local or via Cloud Connector) — sites, devices, adoptions, switch port actions, clients, networks/VLANs, Wi-Fi broadcasts, hotspot vouchers/PSK, firewall policies/zones, ACL rules, DNS policies, traffic matching lists.
 - **Protect:** `/proxy/protect/integration/v1/...` (local or via Cloud Connector) — `nvrs`, `meta/info`, `cameras` (status, `PATCH`, PTZ patrol), `sensors`, `lights`, `chimes`, `users`, `liveviews/{id}`, plus local `WS /v1/subscribe/events`.
 - **Access:** Local `https://<console-ip>:12445/api/v1/developer/` with `Authorization: Bearer <TOKEN>` — users, credentials, access policies, doors, and signed webhooks (`/api/v1/developer/webhooks/endpoints`).
-- **Talk / Connect:** Check the local console's version-specific developer docs and OpenAPI schema before assuming endpoints; surface coverage varies by firmware/app release.
+- **InnerSpace:** `/proxy/innerspace/integration/v1/...` (local or via Cloud Connector) — `project`, `floor_plans`, `access_points`, `switches`, `unplaced_device_inventory`, `assets/{planId}/{filename}`.
+- **Talk / Connect / Drive / Intelligence / Carrier Fabric:** Talk & Connect vary by firmware; Drive (UNAS) is local-auth focused; Intelligence hooks live in Network/Protect APIs; verify Carrier Fabric directly on `developer.ui.com`.
 - **Mobility:** Cloud `https://api.ui.com/v1/mobility` with `X-API-Key`.
 
 ## Guardrails
@@ -28,5 +29,6 @@ Choose the matching application surface and base URL before drafting requests or
 
 - [Network API Reference](../../knowledge/app-apis/network.md)
 - [Protect API Reference](../../knowledge/app-apis/protect.md)
-- [Access, Talk, Connect & Mobility](../../knowledge/app-apis/access-talk-connect-mobility.md)
+- [Access, InnerSpace, Talk, Connect, Drive, Intelligence, Carrier Fabric & Mobility](../../knowledge/app-apis/access-talk-connect-mobility.md)
+- [OpenAPI Tooling](../../scripts/unifi_openapi_tool.py)
 - [Auth & Security](../../knowledge/auth-and-security.md)

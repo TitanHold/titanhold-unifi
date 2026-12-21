@@ -22,7 +22,7 @@ MAX_RETRY_AFTER_S = 60.0
 _READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _READ_ONLY_POST_PATTERN = re.compile(r"^/(?:v1|ea)/isp-metrics/(?:5m|1h)/query$")
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]+$")
-_ALLOWED_APPS = frozenset({"network", "protect", "access", "talk", "connect"})
+_ALLOWED_APPS = frozenset({"network", "protect", "access", "talk", "connect", "innerspace"})
 
 
 class UniFiError(Exception):

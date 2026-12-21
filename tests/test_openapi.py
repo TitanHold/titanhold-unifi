@@ -1,0 +1,141 @@
+"""Offline tests for unifiui.openapi and scripts/unifi_openapi_tool.py."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from unifiui.client import InvalidTargetError  # noqa: E402
+from unifiui.openapi import (  # noqa: E402
+    diff_openapi_specs,
+    search_openapi_spec,
+    validate_spec_url,
+)
+
+OLD_SPEC = {
+    "openapi": "3.1.0",
+    "info": {"title": "UniFi Network", "version": "11.1.0"},
+    "paths": {
+        "/v1/sites": {
+            "get": {
+                "operationId": "listSites",
+                "summary": "List sites",
+                "tags": ["sites"],
+                "parameters": [{"name": "offset", "in": "query"}],
+            }
+        },
+        "/v1/legacy": {
+            "get": {
+                "operationId": "oldOp",
+                "summary": "Legacy endpoint",
+            }
+        },
+    },
+}
+
+NEW_SPEC = {
+    "openapi": "3.1.0",
+    "info": {"title": "UniFi Network", "version": "11.2.0"},
+    "paths": {
+        "/v1/sites": {
+            "get": {
+                "operationId": "listSites",
+                "summary": "List sites",
+                "tags": ["sites"],
+                "parameters": [{"name": "offset", "in": "query"}, {"name": "limit", "in": "query"}],
+                "deprecated": True,
+            }
+        },
+        "/v1/sites/{siteId}/acl-rules": {
+            "get": {
+                "operationId": "listAclRules",
+                "summary": "List ACL rules",
+                "tags": ["acl"],
+                "parameters": [{"name": "siteId", "in": "path"}],
+            }
+        },
+    },
+}
+
+
+class TestOpenApiTooling(unittest.TestCase):
+    def test_search_filters_by_query_and_method(self) -> None:
+        matches = search_openapi_spec(NEW_SPEC, query="acl", method="GET")
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0].path, "/v1/sites/{siteId}/acl-rules")
+        self.assertEqual(matches[0].parameters, ("siteId",))
+        self.assertEqual(search_openapi_spec(NEW_SPEC, query="acl", method="POST"), [])
+
+    def test_diff_detects_added_removed_and_changed(self) -> None:
+        diff = diff_openapi_specs(OLD_SPEC, NEW_SPEC)
+        self.assertEqual(diff["old_version"], "11.1.0")
+        self.assertEqual(diff["new_version"], "11.2.0")
+        self.assertEqual(diff["summary"]["added"], 1)
+        self.assertEqual(diff["summary"]["removed"], 1)
+        self.assertEqual(diff["summary"]["changed"], 1)
+        self.assertEqual(diff["added"][0]["path"], "/v1/sites/{siteId}/acl-rules")
+        self.assertEqual(diff["removed"][0]["path"], "/v1/legacy")
+        changes = diff["changed"][0]["changes"]
+        self.assertEqual(changes["parameters_added"], ["limit"])
+        self.assertEqual(changes["deprecated"], {"from": False, "to": True})
+
+    def test_validate_spec_url_guards(self) -> None:
+        self.assertEqual(
+            validate_spec_url("https://developer.ui.com/network/openapi.json"),
+            "https://developer.ui.com/network/openapi.json",
+        )
+        with self.assertRaises(InvalidTargetError):
+            validate_spec_url("http://developer.ui.com/network/openapi.json")
+        with self.assertRaises(InvalidTargetError):
+            validate_spec_url("https://evil.example.com/openapi.json")
+        with self.assertRaises(InvalidTargetError):
+            validate_spec_url("https://user:pass@developer.ui.com/openapi.json")
+
+    def test_cli_script_search_and_diff_offline(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_p = Path(tmp) / "old.json"
+            new_p = Path(tmp) / "new.json"
+            old_p.write_text(json.dumps(OLD_SPEC), encoding="utf-8")
+            new_p.write_text(json.dumps(NEW_SPEC), encoding="utf-8")
+
+            p1 = subprocess.run(
+                [sys.executable, "scripts/unifi_openapi_tool.py", "search", "--spec", str(new_p), "--query", "acl"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p1.returncode, 0, msg=p1.stderr)
+            self.assertIn("/v1/sites/{siteId}/acl-rules", p1.stdout)
+
+            p2 = subprocess.run(
+                [
+                    sys.executable,
+                    "scripts/unifi_openapi_tool.py",
+                    "diff",
+                    "--old",
+                    str(old_p),
+                    "--new",
+                    str(new_p),
+                    "--format",
+                    "json",
+                ],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p2.returncode, 0, msg=p2.stderr)
+            parsed = json.loads(p2.stdout)
+            self.assertEqual(parsed["summary"]["added"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

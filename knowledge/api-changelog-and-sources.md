@@ -19,6 +19,8 @@
 | `2026-12-21` | Access Developer API | Verified via docs summary | Local `:12445/api/v1/developer/`, Bearer token, users/credentials/policies/doors/webhooks. |
 | `2026-12-21` | Talk / Connect | Placeholder | Verify app-specific OpenAPI availability on target firmware before scripting. |
 | `2026-12-21` | Mobility API | Verified base path only | `https://api.ui.com/v1/mobility`; confirm exact sub-endpoints in live docs. |
+| `2026-12-21` | InnerSpace Integration API | Verified via docs summary | `/proxy/innerspace/integration/v1/`: `project`, `floor_plans`, `access_points`, `switches`, `unplaced_device_inventory`, `assets/{planId}/{filename}`. |
+| `2026-12-21` | Drive / Intelligence / Carrier Fabric | Status noted | Carrier Fabric appears in official spec mirrors (confirm access on `developer.ui.com`); Drive (UNAS) uses local auth; Intelligence features sit inside Network/Protect APIs. |
 | `2026-12-21` | Legacy Controller & SSH | Community/vendor baseline | `/api/auth/login`, cookie + `X-CSRF-Token`, `/proxy/network/api/s/{site}/`, `ubnt-device-info`, `ubnt-systool`, `mca-cli`/`mca-dump`, `set-inform`. |
 
 ## Planned Drift Checks

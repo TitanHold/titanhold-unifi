@@ -24,6 +24,7 @@ Route remote REST calls through `api.ui.com` to a UniFi OS console without openi
    - Network info: `uv run --offline python ../../scripts/unifi_connector_proxy.py --console-id <HOST_ID> --app network --path info`
    - Network sites: `uv run --offline python ../../scripts/unifi_connector_proxy.py --console-id <HOST_ID> --app network --path sites`
    - Protect meta: `uv run --offline python ../../scripts/unifi_connector_proxy.py --console-id <HOST_ID> --app protect --path meta/info`
+   - InnerSpace floor plans: `uv run --offline python ../../scripts/unifi_connector_proxy.py --console-id <HOST_ID> --app innerspace --path floor_plans`
 3. If the task needs high request rates, large payloads (> 10 MB), or WebSockets (e.g., Protect event stream), switch to the direct Local Integration API instead.
 
 ## Guardrails

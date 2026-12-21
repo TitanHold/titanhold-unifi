@@ -56,7 +56,7 @@ function Get-UniFiSdWanConfigs {
 function Invoke-UniFiCloudConnectorGet {
     param(
         [Parameter(Mandatory = $true)][string]$ConsoleId,
-        [Parameter(Mandatory = $true)][ValidateSet('network', 'protect', 'access', 'talk', 'connect')][string]$App,
+        [Parameter(Mandatory = $true)][ValidateSet('network', 'protect', 'access', 'talk', 'connect', 'innerspace')][string]$App,
         [Parameter(Mandatory = $true)][string]$SubPath
     )
     $cleanSub = $SubPath.TrimStart('/')

@@ -10,6 +10,13 @@ from typing import Any, Sequence
 
 from .client import UniFiClient, UniFiError
 from .config import UniFiConfig, load_config
+from .openapi import (
+    DEFAULT_ALLOWED_SPEC_HOSTS,
+    diff_openapi_specs,
+    fetch_openapi_spec,
+    load_openapi_spec,
+    search_openapi_spec,
+)
 
 
 def load_fixture_json(path: str | Path) -> Any:
@@ -211,7 +218,11 @@ def run_connector_proxy(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
     parser.add_argument("--console-id", help="Target console/host ID (defaults to UNIFI_CONSOLE_ID).")
-    parser.add_argument("--app", required=True, choices=("network", "protect", "access", "talk", "connect"))
+    parser.add_argument(
+        "--app",
+        required=True,
+        choices=("network", "protect", "access", "talk", "connect", "innerspace"),
+    )
     parser.add_argument("--path", required=True, help="Relative path under integration/v1/ (e.g., info, sites).")
     parser.add_argument("--method", default="GET", help="HTTP method (default: GET).")
     parser.add_argument("--body-file", help="Optional JSON payload file for write calls.")
@@ -243,6 +254,89 @@ def run_connector_proxy(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def run_openapi_tool(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Search, diff, or fetch UniFi OpenAPI JSON specs.")
+    sub = parser.add_subparsers(dest="action", required=True)
+
+    p_search = sub.add_parser("search", help="Search endpoints in a local OpenAPI JSON file.")
+    p_search.add_argument("--spec", required=True, help="Path to OpenAPI JSON file.")
+    p_search.add_argument("--query", default="", help="Substring to match against path/summary/tag/operationId.")
+    p_search.add_argument("--method", help="Filter by HTTP method (GET, POST, PATCH, ...).")
+    p_search.add_argument("--limit", type=int, default=25, help="Maximum matching operations to return.")
+    p_search.add_argument("--format", choices=("table", "json"), default="table")
+
+    p_diff = sub.add_parser("diff", help="Diff two local OpenAPI JSON files (old vs new).")
+    p_diff.add_argument("--old", required=True, help="Path to older OpenAPI JSON file.")
+    p_diff.add_argument("--new", required=True, help="Path to newer OpenAPI JSON file.")
+    p_diff.add_argument("--format", choices=("table", "json"), default="table")
+
+    p_fetch = sub.add_parser("fetch", help="Download an OpenAPI JSON spec over HTTPS (no API key sent).")
+    p_fetch.add_argument("--url", required=True, help="HTTPS URL of the OpenAPI JSON spec.")
+    p_fetch.add_argument("--out", required=True, help="Destination JSON path (e.g., exports/openapi/network.json).")
+    p_fetch.add_argument(
+        "--allow-host",
+        action="append",
+        dest="allow_hosts",
+        help="Override default allowed HTTPS host(s) (defaults to developer.ui.com, api.ui.com, unifi.ui.com).",
+    )
+
+    args = parser.parse_args(argv)
+    if args.action == "search":
+        spec = load_openapi_spec(args.spec)
+        results = search_openapi_spec(spec, args.query, method=args.method, limit=args.limit)
+        if args.format == "json":
+            print(json.dumps([r.to_dict() for r in results], indent=2))
+        else:
+            if not results:
+                print("No matching endpoints.")
+            for rec in results:
+                dep = " [DEPRECATED]" if rec.deprecated else ""
+                print(f"{rec.method:<7} {rec.path:<50} {rec.summary}{dep}")
+        return 0
+
+    if args.action == "diff":
+        report = diff_openapi_specs(load_openapi_spec(args.old), load_openapi_spec(args.new))
+        if args.format == "json":
+            print(json.dumps(report, indent=2))
+        else:
+            s = report["summary"]
+            print(
+                f"OpenAPI diff ({report['old_version']} -> {report['new_version']}): "
+                f"total {s['old_total']} -> {s['new_total']} "
+                f"(+{s['added']} added, -{s['removed']} removed, ~{s['changed']} changed)"
+            )
+            for item in report["added"]:
+                print(f"  + {item['method']:<7} {item['path']}  {item['summary']}")
+            for item in report["removed"]:
+                print(f"  - {item['method']:<7} {item['path']}  {item['summary']}")
+            for item in report["changed"]:
+                print(f"  ~ {item['method']:<7} {item['path']}  {json.dumps(item['changes'])}")
+        return 0
+
+    if args.action == "fetch":
+        hosts = args.allow_hosts if args.allow_hosts else sorted(DEFAULT_ALLOWED_SPEC_HOSTS)
+        spec = fetch_openapi_spec(args.url, allowed_hosts=hosts)
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+        info = spec.get("info") if isinstance(spec.get("info"), dict) else {}
+        print(
+            json.dumps(
+                {
+                    "saved_to": str(out_path),
+                    "title": info.get("title"),
+                    "version": info.get("version"),
+                    "paths": len(spec.get("paths", {})),
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    parser.error(f"Unknown action: {args.action}")
+    return 1
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="unifiui", description="UniFi Site Manager & Integration API CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -250,6 +344,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("inventory", help="List hosts, sites, and devices.")
     sub.add_parser("isp-report", help="Summarize ISP WAN metrics.")
     sub.add_parser("proxy", help="Query a console via Cloud Connector proxy.")
+    sub.add_parser("openapi", help="Search, diff, or fetch OpenAPI JSON specs.")
 
     args_list = list(sys.argv[1:] if argv is None else argv)
     if not args_list or args_list[0] in ("-h", "--help"):
@@ -266,6 +361,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_isp_report(rest)
         if cmd == "proxy":
             return run_connector_proxy(rest)
+        if cmd == "openapi":
+            return run_openapi_tool(rest)
         parser.error(f"Unknown command: {cmd}")
     except UniFiError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
