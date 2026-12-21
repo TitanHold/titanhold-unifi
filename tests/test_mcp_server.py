@@ -278,6 +278,104 @@ class TestMCPServer(unittest.TestCase):
         self.assertEqual(search_payload["status"], "ok")
         self.assertGreaterEqual(len(search_payload["knowledge_matches"]), 1)
 
+    def test_jsonrpc_validation_batching_bounded_output_and_resilience(self) -> None:
+        from unittest import mock
+        import os
+        from unifiui.mcp_server import _serialize_bounded
+
+        srv = self._make_server(cfg=UniFiConfig(api_key="sec-internal-999"), transport=_StubTransport([]))
+
+        # Quote/newline heavy output MUST remain <= limit
+        quote_payload = {"status": "ok", "blob": ('"line"\n' * 15000)}
+        bounded = _serialize_bounded(quote_payload, limit=60000)
+        self.assertLessEqual(len(bounded), 60000)
+        self.assertTrue(json.loads(bounded)["truncated"])
+
+        # Non-2.0, bad id type, empty batch
+        self.assertEqual(srv.handle_message({"jsonrpc": "1.0", "id": 1, "method": "ping"})["error"]["code"], -32600)  # type: ignore[index]
+        self.assertEqual(srv.handle_message({"jsonrpc": "2.0", "id": True, "method": "ping"})["error"]["code"], -32600)  # type: ignore[index]
+        self.assertEqual(srv.handle_message({"jsonrpc": "2.0", "id": {"x": 1}, "method": "ping"})["error"]["code"], -32600)  # type: ignore[index]
+        self.assertEqual(srv.handle_message([])["error"]["code"], -32600)  # type: ignore[index]
+
+        # Request WITH id whose method starts with "notifications/" MUST respond (not silently hang)
+        notif_req = srv.handle_message({"jsonrpc": "2.0", "id": 9, "method": "notifications/foo"})
+        assert isinstance(notif_req, dict)
+        self.assertEqual(notif_req["id"], 9)
+        self.assertEqual(notif_req["error"]["code"], -32601)
+
+        # Batching supported under 2025-03-26, rejected under 2025-06-18
+        srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})
+        batch_resp = srv.handle_message(
+            [
+                {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            ]
+        )
+        self.assertIsInstance(batch_resp, list)
+        self.assertEqual(len(batch_resp), 1)  # type: ignore[arg-type]
+        srv.handle_message({"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+        batch_rej = srv.handle_message([{"jsonrpc": "2.0", "id": 4, "method": "ping"}])
+        assert isinstance(batch_rej, dict)
+        self.assertEqual(batch_rej["error"]["code"], -32600)
+
+        # NaN timeout rejected; paginate=true rejected off site_manager/GET
+        nan_res = srv.call_tool("unifi_execute", {"surface": "site_manager", "path": "/v1/whoami", "timeout_seconds": float("nan")})
+        self.assertTrue(nan_res["isError"])
+        pg_res = srv.call_tool("unifi_execute", {"surface": "cloud_connector", "app": "network", "path": "sites", "paginate": True})
+        self.assertTrue(pg_res["isError"])
+        self.assertIn("paginate=true", json.loads(pg_res["content"][0]["text"])["error"])
+
+        # Unexpected exception inside dispatch returns redacted -32603 instead of crashing
+        with mock.patch.object(srv, "call_tool", side_effect=RuntimeError("boom sec-internal-999")):
+            err = srv.handle_message({"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "unifi_search"}})
+            assert isinstance(err, dict)
+            self.assertEqual(err["error"]["code"], -32603)
+            self.assertNotIn("sec-internal-999", err["error"]["message"])
+
+        # Non-UTF-8 (UTF-16) files in openapi_dir / knowledge_dir must not crash unifi_search
+        with tempfile.TemporaryDirectory() as tmp:
+            sp_dir = Path(tmp) / "specs"
+            kb_dir = Path(tmp) / "kb"
+            sp_dir.mkdir()
+            kb_dir.mkdir()
+            (sp_dir / "utf16.json").write_bytes('{"paths":{}}'.encode("utf-16"))
+            (kb_dir / "utf16.md").write_bytes("# Hello".encode("utf-16"))
+            srv_u = self._make_server(openapi_dir=sp_dir, knowledge_dir=kb_dir)
+            res_u = srv_u.call_tool("unifi_search", {"query": "Hello"})
+            self.assertFalse(res_u["isError"])
+            body_u = json.loads(res_u["content"][0]["text"])
+            self.assertTrue(body_u.get("spec_errors"))
+
+        # Missing ca_bundle yields redacted status=unknown instead of crashing
+        srv_ca = self._make_server(cfg=UniFiConfig(api_key="k-ca", ca_bundle="Z:/does/not/exist.pem"))
+        r_ca = srv_ca.call_tool("unifi_execute", {"surface": "site_manager", "path": "/v1/whoami"})
+        self.assertTrue(r_ca["isError"])
+        self.assertEqual(json.loads(r_ca["content"][0]["text"])["status"], "unknown")
+
+        # Subprocess stdio test with PYTHONUTF8 stripped and cp1252 encoding querying Unicode lines
+        env = dict(os.environ)
+        env.pop("PYTHONUTF8", None)
+        env["PYTHONIOENCODING"] = "cp1252"
+        reqs = json.dumps(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "unifi_search", "arguments": {"query": "Parity Matrix", "scope": "knowledge", "limit": 3}},
+            }
+        ) + "\n"
+        proc = subprocess.run(
+            [sys.executable, "scripts/unifi_mcp_server.py"],
+            cwd=ROOT,
+            env=env,
+            input=reqs.encode("utf-8"),
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode("utf-8", errors="replace"))
+        parsed = json.loads(proc.stdout.decode("utf-8").splitlines()[0])
+        self.assertFalse(parsed["result"]["isError"])
+
 
 if __name__ == "__main__":
     unittest.main()

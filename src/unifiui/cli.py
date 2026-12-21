@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any, Sequence
@@ -21,6 +22,22 @@ from .openapi import (
 )
 from .protect_ws import iter_events_from_fixture, stream_protect_events
 from .webhook import verify_access_webhook_signature
+
+
+def _configure_utf8_stdio() -> None:
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")  # type: ignore[union-attr]
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+def _finite_number(val: Any) -> float | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    return f if math.isfinite(f) else None
 
 
 def load_fixture_json(path: str | Path) -> Any:
@@ -92,11 +109,10 @@ def summarize_inventory(data: dict[str, Any]) -> str:
 
 def summarize_isp_metrics(payload: Any) -> str:
     """Summarize ISP metrics payloads cleanly across varying API field layouts."""
-    items = payload.get("data", []) if isinstance(payload, dict) else (payload if isinstance(payload, list) else [])
+    raw_items = payload.get("data") if isinstance(payload, dict) else payload
+    items = [e for e in raw_items if isinstance(e, dict)] if isinstance(raw_items, list) else []
     lines = [f"ISP Metric Entries: {len(items)}"]
     for idx, entry in enumerate(items, start=1):
-        if not isinstance(entry, dict):
-            continue
         site_id = entry.get("siteId") or entry.get("hostId") or f"entry-{idx}"
         metric_type = entry.get("metricType") or "-"
         periods = entry.get("periods") if isinstance(entry.get("periods"), list) else []
@@ -108,12 +124,15 @@ def summarize_isp_metrics(payload: Any) -> str:
                 continue
             data = period.get("data") if isinstance(period.get("data"), dict) else {}
             wan = data.get("wan") if isinstance(data.get("wan"), dict) else {}
-            if isinstance(wan.get("avgLatency"), (int, float)):
-                latencies.append(float(wan["avgLatency"]))
-            if isinstance(wan.get("packetLoss"), (int, float)):
-                losses.append(float(wan["packetLoss"]))
-            if isinstance(wan.get("uptime"), (int, float)):
-                uptimes.append(float(wan["uptime"]))
+            lat = _finite_number(wan.get("avgLatency"))
+            if lat is not None:
+                latencies.append(lat)
+            loss = _finite_number(wan.get("packetLoss"))
+            if loss is not None:
+                losses.append(loss)
+            up = _finite_number(wan.get("uptime"))
+            if up is not None:
+                uptimes.append(up)
         avg_lat = f"{sum(latencies)/len(latencies):.1f}ms" if latencies else "n/a"
         avg_loss = f"{sum(losses)/len(losses):.2f}%" if losses else "n/a"
         avg_up = f"{sum(uptimes)/len(uptimes):.2f}%" if uptimes else "n/a"
@@ -125,6 +144,7 @@ def summarize_isp_metrics(payload: Any) -> str:
 
 
 def run_health_check(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Check local UniFi env config and optional /v1/whoami.")
     parser.add_argument("--env-file", default=".env", help="Path to optional .env file (default: .env).")
     parser.add_argument("--online", action="store_true", help="Verify UNIFI_API_KEY via GET /v1/whoami.")
@@ -148,6 +168,7 @@ def run_health_check(argv: Sequence[str] | None = None) -> int:
 
 
 def run_inventory(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Fetch UniFi Site Manager hosts, sites, and devices.")
     parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
     parser.add_argument("--format", choices=("table", "json"), default="table", help="Output format.")
@@ -182,6 +203,7 @@ def run_inventory(argv: Sequence[str] | None = None) -> int:
 
 
 def run_isp_report(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Fetch and summarize UniFi ISP WAN metrics.")
     parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
     parser.add_argument("--metric-type", choices=("5m", "1h"), default="1h", help="Metric rollup interval.")
@@ -217,6 +239,7 @@ def run_isp_report(argv: Sequence[str] | None = None) -> int:
 
 
 def run_connector_proxy(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Send a read-only-by-default request via the UniFi Cloud Connector proxy."
     )
@@ -259,6 +282,7 @@ def run_connector_proxy(argv: Sequence[str] | None = None) -> int:
 
 
 def run_openapi_tool(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Search, diff, or fetch UniFi OpenAPI JSON specs.")
     sub = parser.add_subparsers(dest="action", required=True)
 
@@ -342,6 +366,7 @@ def run_openapi_tool(argv: Sequence[str] | None = None) -> int:
 
 
 def run_sdwan(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="List UniFi Site Magic / SD-WAN configs and optional status.")
     parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
     parser.add_argument("--config-id", help="Optional SD-WAN config ID to query live status.")
@@ -377,6 +402,7 @@ def run_sdwan(argv: Sequence[str] | None = None) -> int:
 
 
 def run_audit(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Read-only UniFi fleet posture audit (UNKNOWN is never treated as HEALTHY)."
     )
@@ -425,6 +451,7 @@ def run_audit(argv: Sequence[str] | None = None) -> int:
 
 
 def run_search(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Human CLI equivalent of MCP unifi_search (OpenAPI JSON + knowledge/ docs)."
     )
@@ -481,6 +508,7 @@ def run_search(argv: Sequence[str] | None = None) -> int:
 
 
 def run_request(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Human CLI equivalent of MCP unifi_execute across all 4 UniFi API surfaces."
     )
@@ -540,6 +568,7 @@ def run_request(argv: Sequence[str] | None = None) -> int:
 
 
 def run_webhook_verify(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Verify a UniFi Access HMAC-SHA256 webhook signature.")
     parser.add_argument("--body-file", required=True, help="Path to raw webhook request body bytes.")
     parser.add_argument("--signature", required=True, help="Signature header value (t=...,v1=..., sha256=..., or hex).")
@@ -566,6 +595,7 @@ def run_webhook_verify(argv: Sequence[str] | None = None) -> int:
 
 
 def run_protect_ws(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Stream local UniFi Protect WebSocket events (WS /proxy/protect/integration/v1/subscribe/events)."
     )
@@ -600,6 +630,7 @@ def run_protect_ws(argv: Sequence[str] | None = None) -> int:
 
 
 def run_mcp_server(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Run the 2-tool (unifi_search + unifi_execute) UniFi MCP stdio server."
     )
@@ -621,6 +652,7 @@ def run_mcp_server(argv: Sequence[str] | None = None) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
     parser = argparse.ArgumentParser(prog="unifiui", description="UniFi Site Manager & Integration API CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("health", help="Check env readiness and optional /v1/whoami.")

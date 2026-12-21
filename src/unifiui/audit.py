@@ -8,20 +8,37 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 import html
+import math
 import re
 from typing import Any
 
-_SEMVER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_SEMVER_RE = re.compile(r"^\s*(?:unifi\s+os\s+)?v?(\d+)\.(\d+)(?:\.(\d+))?(?:\b|[-+_])", re.IGNORECASE)
 MIN_CLOUD_CONNECTOR_OS = (5, 0, 3)
+
+
+def _first_defined(*vals: Any) -> Any:
+    """Return the first value that is neither None nor empty string (preserves 0/False)."""
+    for v in vals:
+        if v is not None and v != "":
+            return v
+    return None
+
+
+def _finite_number(val: Any) -> float | None:
+    """Return float(val) for finite ints/floats, rejecting bool, NaN, and Infinity."""
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        return None
+    f = float(val)
+    return f if math.isfinite(f) else None
 
 
 def _parse_version_tuple(raw: Any) -> tuple[int, int, int] | None:
     if not isinstance(raw, str):
         return None
-    m = _SEMVER_RE.search(raw)
+    m = _SEMVER_RE.match(raw)
     if not m:
         return None
-    return (int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    return (int(m.group(1)), int(m.group(2)), int(m.group(3) or 0))
 
 
 def _add_finding(
@@ -52,9 +69,13 @@ def audit_inventory(
 ) -> dict[str, Any]:
     """Produce a read-only posture audit from inventory and optional telemetry."""
     findings: list[dict[str, str]] = []
-    hosts = inventory.get("hosts") if isinstance(inventory.get("hosts"), list) else []
-    sites = inventory.get("sites") if isinstance(inventory.get("sites"), list) else []
-    devices = inventory.get("devices") if isinstance(inventory.get("devices"), list) else []
+    inv = inventory if isinstance(inventory, dict) else {}
+    raw_hosts = inv.get("hosts")
+    raw_sites = inv.get("sites")
+    raw_devices = inv.get("devices")
+    hosts = [h for h in raw_hosts if isinstance(h, dict)] if isinstance(raw_hosts, list) else []
+    sites = [s for s in raw_sites if isinstance(s, dict)] if isinstance(raw_sites, list) else []
+    devices = raw_devices if isinstance(raw_devices, list) else []
 
     if not hosts:
         _add_finding(
@@ -67,15 +88,13 @@ def audit_inventory(
         )
 
     for host in hosts:
-        if not isinstance(host, dict):
-            continue
         reported = host.get("reportedState") if isinstance(host.get("reportedState"), dict) else {}
-        host_id = str(host.get("id") or "unknown-host")
-        name = str(reported.get("name") or host.get("name") or host_id)
+        host_id = str(_first_defined(host.get("id")) or "unknown-host")
+        name = str(_first_defined(reported.get("name"), host.get("name")) or host_id)
         label = f"{name} ({host_id})" if name != host_id else host_id
 
-        raw_state = reported.get("state") or host.get("state")
-        state = str(raw_state).strip().lower() if raw_state is not None else ""
+        raw_state = _first_defined(reported.get("state"), host.get("state"))
+        state = "" if isinstance(raw_state, bool) or raw_state is None else str(raw_state).strip().lower()
         if state in ("connected", "online", "up"):
             _add_finding(findings, scope="host", target=label, check="connectivity", status="healthy", detail=f"Reported state: {state}.")
         elif state in ("disconnected", "offline", "down"):
@@ -90,7 +109,7 @@ def audit_inventory(
                 detail=f"Unrecognized or missing host state ({raw_state!r}).",
             )
 
-        raw_ver = reported.get("version") or host.get("version")
+        raw_ver = _first_defined(reported.get("version"), host.get("version"))
         ver = _parse_version_tuple(raw_ver)
         if ver is None:
             _add_finding(
@@ -139,8 +158,8 @@ def audit_inventory(
             if not isinstance(dev, dict):
                 continue
             device_count += 1
-            raw_ds = dev.get("status") or dev.get("state")
-            ds = str(raw_ds).strip().lower() if raw_ds is not None else ""
+            raw_ds = _first_defined(dev.get("status"), dev.get("state"))
+            ds = "" if isinstance(raw_ds, bool) or raw_ds is None else str(raw_ds).strip().lower()
             if ds in ("online", "connected", "up", "1"):
                 continue
             if ds in ("offline", "disconnected", "down", "0"):
@@ -196,11 +215,8 @@ def audit_inventory(
             detail="ISP metrics not provided; WAN latency, loss, and uptime not assessed.",
         )
     else:
-        entries = (
-            isp_metrics.get("data", [])
-            if isinstance(isp_metrics, dict)
-            else (isp_metrics if isinstance(isp_metrics, list) else [])
-        )
+        raw_entries = isp_metrics.get("data") if isinstance(isp_metrics, dict) else isp_metrics
+        entries = [e for e in raw_entries if isinstance(e, dict)] if isinstance(raw_entries, list) else []
         if not entries:
             _add_finding(
                 findings,
@@ -208,30 +224,40 @@ def audit_inventory(
                 target="isp-metrics",
                 check="wan_telemetry",
                 status="unknown",
-                detail="ISP metrics response was empty.",
+                detail="ISP metrics response contained no valid entries.",
             )
         for idx, entry in enumerate(entries, start=1):
-            if not isinstance(entry, dict):
-                continue
-            target = str(entry.get("siteId") or entry.get("hostId") or f"entry-{idx}")
+            target = str(_first_defined(entry.get("siteId"), entry.get("hostId")) or f"entry-{idx}")
             periods = entry.get("periods") if isinstance(entry.get("periods"), list) else []
             lats: list[float] = []
             losses: list[float] = []
             uptimes: list[float] = []
+            invalid_samples = 0
             for p in periods:
                 if not isinstance(p, dict):
+                    invalid_samples += 1
                     continue
-                wan = (p.get("data") or {}).get("wan") if isinstance(p.get("data"), dict) else None
+                p_data = p.get("data")
+                wan = p_data.get("wan") if isinstance(p_data, dict) else None
                 if not isinstance(wan, dict):
+                    invalid_samples += 1
                     continue
-                if isinstance(wan.get("avgLatency"), (int, float)):
-                    lats.append(float(wan["avgLatency"]))
-                if isinstance(wan.get("packetLoss"), (int, float)):
-                    losses.append(float(wan["packetLoss"]))
-                if isinstance(wan.get("uptime"), (int, float)):
-                    uptimes.append(float(wan["uptime"]))
+                for key, bucket in (("avgLatency", lats), ("packetLoss", losses), ("uptime", uptimes)):
+                    if key in wan and wan[key] is not None:
+                        num = _finite_number(wan[key])
+                        if num is None:
+                            invalid_samples += 1
+                        else:
+                            bucket.append(num)
             if not lats and not losses and not uptimes:
-                _add_finding(findings, scope="wan", target=target, check="wan_telemetry", status="unknown", detail="No numeric WAN samples in periods.")
+                _add_finding(
+                    findings,
+                    scope="wan",
+                    target=target,
+                    check="wan_telemetry",
+                    status="unknown",
+                    detail="No valid finite numeric WAN samples in periods.",
+                )
                 continue
             issues: list[str] = []
             severity = "healthy"
@@ -246,11 +272,16 @@ def audit_inventory(
                 issues.append(f"avgLatency={sum(lats)/len(lats):.1f}ms")
                 if severity == "healthy":
                     severity = "warning"
-            detail = (
-                "Thresholds exceeded: " + ", ".join(issues)
-                if issues
-                else f"Healthy WAN metrics across {len(periods)} period(s)."
-            )
+            if invalid_samples > 0:
+                issues.append(f"invalidSamples={invalid_samples}")
+                if severity == "healthy":
+                    severity = "unknown"
+            if severity == "healthy":
+                detail = f"Healthy WAN metrics across {len(periods)} period(s)."
+            elif severity == "unknown":
+                detail = "WAN metrics incomplete or non-finite: " + ", ".join(issues)
+            else:
+                detail = "Thresholds exceeded: " + ", ".join(issues)
             _add_finding(findings, scope="wan", target=target, check="wan_telemetry", status=severity, detail=detail)
 
     # Optional SD-WAN config assessment
@@ -264,11 +295,8 @@ def audit_inventory(
             detail="SD-WAN configs not queried.",
         )
     else:
-        cfgs = (
-            sdwan_configs.get("data", [])
-            if isinstance(sdwan_configs, dict)
-            else (sdwan_configs if isinstance(sdwan_configs, list) else [])
-        )
+        raw_cfgs = sdwan_configs.get("data") if isinstance(sdwan_configs, dict) else sdwan_configs
+        cfgs = [c for c in raw_cfgs if isinstance(c, dict)] if isinstance(raw_cfgs, list) else []
         if not cfgs:
             _add_finding(
                 findings,
@@ -276,14 +304,12 @@ def audit_inventory(
                 target="sd-wan-configs",
                 check="sdwan_status",
                 status="unknown",
-                detail="No SD-WAN configs returned.",
+                detail="No valid SD-WAN configs returned.",
             )
         for cfg in cfgs:
-            if not isinstance(cfg, dict):
-                continue
-            cid = str(cfg.get("id") or cfg.get("name") or "sdwan")
-            raw_st = cfg.get("status") or cfg.get("state")
-            st = str(raw_st).strip().lower() if raw_st is not None else ""
+            cid = str(_first_defined(cfg.get("id"), cfg.get("name")) or "sdwan")
+            raw_st = _first_defined(cfg.get("status"), cfg.get("state"))
+            st = "" if isinstance(raw_st, bool) or raw_st is None else str(raw_st).strip().lower()
             if st in ("ok", "healthy", "connected", "active", "up"):
                 _add_finding(findings, scope="sdwan", target=cid, check="sdwan_status", status="healthy", detail=f"Reported status: {st}.")
             elif st in ("degraded", "warning"):
@@ -364,7 +390,7 @@ def render_audit_html(report: dict[str, Any]) -> str:
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';">
 <title>UniFi Fleet Posture Audit</title>
 <style>
   :root {{ color-scheme: light dark; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }}

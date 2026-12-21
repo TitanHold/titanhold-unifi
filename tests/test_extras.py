@@ -55,8 +55,70 @@ class TestAuditAndHtml(unittest.TestCase):
 
         html_doc = render_audit_html(report)
         self.assertIn("Content-Security-Policy", html_doc)
+        self.assertIn("base-uri 'none'", html_doc)
+        self.assertIn("form-action 'none'", html_doc)
         self.assertNotIn('<script>alert("x")</script>', html_doc)
         self.assertIn("&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;", html_doc)
+
+    def test_audit_unknown_never_healthy_edge_cases(self) -> None:
+        from unifiui.audit import _parse_version_tuple
+
+        # L-04: anchored semver handles 2-part and ignores secondary kernel version
+        self.assertEqual(_parse_version_tuple("UniFi OS 4.0 (kernel 6.6.20)"), (4, 0, 0))
+        self.assertEqual(_parse_version_tuple("5.1"), (5, 1, 0))
+
+        # H-04 + V-01: status=0 offline, NaN/bool WAN metrics, [None], {"data": None}, {"data": {"nested": []}}
+        inv_ok_base = {
+            "hosts": [{"id": "h1", "reportedState": {"state": "connected", "version": "5.1"}}],
+            "sites": [{"siteId": "s1"}],
+            "devices": [{"status": 0}],
+        }
+        r_zero = audit_inventory(
+            inv_ok_base,
+            isp_metrics={"data": {"nested": []}},
+            sdwan_configs={"data": None},
+        )
+        self.assertEqual(r_zero["overall_status"], "critical")
+        dev_finding = [f for f in r_zero["findings"] if f["check"] == "device_inventory"][0]
+        self.assertEqual(dev_finding["status"], "critical")
+        self.assertIn("1 of 1 device(s) offline", dev_finding["detail"])
+        wan_finding = [f for f in r_zero["findings"] if f["check"] == "wan_telemetry"][0]
+        self.assertEqual(wan_finding["status"], "unknown")
+        sdwan_finding = [f for f in r_zero["findings"] if f["check"] == "sdwan_status"][0]
+        self.assertEqual(sdwan_finding["status"], "unknown")
+
+        # NaN and bool WAN metrics must never yield healthy
+        inv_online = {
+            "hosts": [{"id": "h1", "reportedState": {"state": "connected", "version": "5.0.3"}}],
+            "sites": [{"siteId": "s1"}],
+            "devices": [{"status": "online"}],
+        }
+        r_nan = audit_inventory(
+            inv_online,
+            isp_metrics={"data": [{"siteId": "s1", "periods": [{"data": {"wan": {"avgLatency": float("nan"), "packetLoss": False, "uptime": True}}}]}]},
+            sdwan_configs={"data": [None]},
+        )
+        self.assertNotEqual(r_nan["overall_status"], "healthy")
+        r_none = audit_inventory(inv_online, isp_metrics={"data": None}, sdwan_configs={"data": {"nested": []}})
+        self.assertEqual(r_none["overall_status"], "unknown")
+        self.assertLess(r_none["verified_healthy_pct"], 100.0)
+        # Critical packet loss alongside NaN in another period must remain critical
+        r_mixed = audit_inventory(
+            inv_online,
+            isp_metrics={
+                "data": [
+                    {
+                        "siteId": "s1",
+                        "periods": [
+                            {"data": {"wan": {"packetLoss": 100.0}}},
+                            {"data": {"wan": {"packetLoss": float("nan")}}},
+                        ],
+                    }
+                ]
+            },
+            sdwan_configs={"data": [{"id": "sw1", "status": "ok"}]},
+        )
+        self.assertEqual(r_mixed["overall_status"], "critical")
 
 
 class TestWebhookVerifier(unittest.TestCase):
