@@ -329,6 +329,14 @@ class TestProtectWs(unittest.TestCase):
             time.sleep(0.15)
             conn.sendall(txt[4:])
             conn.sendall(_server_frame(b"\x03\xe8", opcode=0x8, fin=True))
+            # Drain client's Pong/echoed Close cleanly so Windows loopback doesn't emit RST (10054)
+            try:
+                conn.shutdown(socket.SHUT_WR)
+                conn.settimeout(1.0)
+                while conn.recv(1024):
+                    pass
+            except OSError:
+                pass
 
         events = _run_case(_frag_and_split, duration_seconds=2.0, timeout_seconds=0.06)
         self.assertEqual(events, ['{"ev":"ok"}'])

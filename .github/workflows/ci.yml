@@ -13,15 +13,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository (SHA-256 compatible)
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Byte-compile Python sources
+        run: uv run --offline python -m compileall -q src scripts tests
       - name: Run unit tests (offline)
         run: uv run --offline python -m unittest discover -s tests -v
-      - name: Check POSIX shell script syntax
+      - name: Check POSIX shell script syntax and shellcheck
         run: |
           sh -n scripts/snippets/curl.sh
           sh -n scripts/snippets/ssh_diagnostics.sh
+          if command -v shellcheck >/dev/null 2>&1; then
+            shellcheck -s sh scripts/snippets/curl.sh scripts/snippets/ssh_diagnostics.sh
+          fi
       - name: Verify no UTF-8 BOM
         run: |
           python3 - <<'EOF'
@@ -45,12 +50,27 @@ jobs:
     runs-on: windows-latest
     steps:
       - name: Checkout repository (SHA-256 compatible)
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up uv
-        uses: astral-sh/setup-uv@v10.4.2
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Byte-compile Python sources
+        run: uv run --offline python -m compileall -q src scripts tests
       - name: Run unit tests (offline)
         run: uv run --offline python -m unittest discover -s tests -v
-      - name: Parse-check PowerShell 5.1 snippet
+      - name: Verify MCP stdio server under cp1252 (PYTHONUTF8 cleared)
+        shell: powershell
+        run: |
+          Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue
+          $env:PYTHONIOENCODING = 'cp1252'
+          $req = '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"unifi_search","arguments":{"query":"Parity Matrix","scope":"knowledge","limit":2}}}'
+          $out = $req | uv run --offline python scripts/unifi_mcp_server.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not $out -or $out -notmatch '"isError":\s*false') {
+            Write-Output "Unexpected MCP cp1252 output: $out"
+            exit 1
+          }
+          Write-Output 'CP1252_MCP_OK'
+      - name: Parse-check and functionally test PowerShell 5.1 snippet
         shell: powershell
         run: |
           $errors = $null
@@ -60,4 +80,27 @@ jobs:
             $errors | ForEach-Object { Write-Output $_.Message }
             exit 1
           }
-          Write-Output 'PS1_PARSE_OK'
+          $before = [Net.ServicePointManager]::SecurityProtocol
+          . "$PWD\scripts\snippets\powershell.ps1"
+          $after = [Net.ServicePointManager]::SecurityProtocol
+          if ([int]$before -eq 0 -and [int]$after -ne 0) {
+            throw "Expected SystemDefault (0) SecurityProtocol to be preserved, got $after"
+          }
+          if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains 'Tls13' -and [int]$before -ne 0) {
+            if (-not ($after -band [Net.SecurityProtocolType]::Tls13)) {
+              throw "Tls13 was dropped from SecurityProtocol: $after"
+            }
+          }
+          $ok = ConvertTo-UniFiSafeSubPath -SubPath 'assets/floor..plan.png'
+          if ($ok -ne 'assets/floor..plan.png') { throw "Valid double-dot filename rejected: $ok" }
+          foreach ($bad in @('%2e%2e/legacy', '../legacy', 'a//b', 'a\b', 'a?b', "a`rb")) {
+            $threw = $false
+            try { [void](ConvertTo-UniFiSafeSubPath -SubPath $bad) } catch { $threw = $true }
+            if (-not $threw) { throw "Expected ConvertTo-UniFiSafeSubPath to reject: $bad" }
+          }
+          foreach ($badId in @('', '.', '..', 'host/1', 'host?1', "host`n1")) {
+            $threw = $false
+            try { [void](Assert-UniFiIdentifier -Value $badId -Label 'ConsoleId') } catch { $threw = $true }
+            if (-not $threw) { throw "Expected Assert-UniFiIdentifier to reject: $badId" }
+          }
+          Write-Output 'PS1_PARSE_AND_RUNTIME_OK'

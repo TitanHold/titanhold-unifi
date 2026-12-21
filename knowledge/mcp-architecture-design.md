@@ -23,7 +23,7 @@ Queries local cached OpenAPI specs via `unifiui.openapi.search_openapi_spec(...)
 Executes a single structured request through `unifiui.client.UniFiClient` — **no arbitrary shell or JavaScript `eval` needed** unless explicitly sandboxed later.
 
 - **Inputs:**
-  - `surface`: `"site_manager"` | `"cloud_connector"` | `"local_integration"` | `"access_local"`
+  - `surface`: `"site_manager"` | `"cloud_connector"` | `"local_integration"` | `"access_local"` (use `surface="site_manager"` for `/v1/mobility/...`)
   - `method`: HTTP verb (defaults to `"GET"`)
   - `path`: validated route path (passes `validate_proxy_subpath` / `validate_identifier`)
   - `console_id` / `app` (required when `surface == "cloud_connector"`)
@@ -38,7 +38,7 @@ Executes a single structured request through `unifiui.client.UniFiClient` — **
 
 1. **Dual-lock writes:** Keep `UNIFI_MCP_ALLOW_WRITES=0` by default. Even if an agent passes `confirm_write=true`, the server refuses mutations unless the operator opted in at process startup.
 2. **Allowlisted read-only query POSTs:** Reuse `_READ_ONLY_POST_PATTERN` (e.g., `/v1/isp-metrics/{5m|1h}/query`).
-3. **Never expose secrets in tool inputs or outputs:** Credentials stay in server env / `.env`; tool callers never pass `X-API-Key` or Bearer tokens as arguments.
+3. **Never expose secrets in tool inputs or outputs:** Credentials stay in server process env (or an explicit `--env-file <path>`; the MCP server **never** auto-loads CWD `.env` from untrusted workspaces). Set `"PYTHONUTF8": "1"` and `"--directory"` in `mcp_config.example.json`.
 4. **TLS pinning & limits:** Refuse `insecure=True` for `*.ui.com`; enforce Cloud Connector's 25s timeout, 10 MB body limit, and `429 Retry-After` bounded backoff.
 5. **No `UNKNOWN -> HEALTHY` coercion:** Follow the `gershom-lewis/guardian` auditing invariant — missing/unreachable telemetry must always report `unknown` or `error`, never healthy.
 6. **Optional future step:** Bundle `mcp_config.json` at the plugin root only after the server passes offline mock tests and ships with `disabled: true` by default (per Antigravity plugin best practices for credentialed MCP servers).

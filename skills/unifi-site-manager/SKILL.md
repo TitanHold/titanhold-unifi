@@ -13,15 +13,17 @@ Use the Site Manager Cloud API (`https://api.ui.com/v1`) for multi-site visibili
 
 ## Core Workflow
 
+Run commands from the repo/plugin root (or add `--directory <repo_or_plugin_root>` after `uv run --offline`).
+
 1. Confirm configuration without printing secrets:
-   `uv run --offline python ../../scripts/unifi_health_check.py`
+   `uv run --offline python scripts/unifi_health_check.py`
 2. Verify active key identity and scope:
-   `uv run --offline python ../../scripts/unifi_health_check.py --online`
+   `uv run --offline python scripts/unifi_health_check.py --online`
    (calls `GET /v1/whoami`).
 3. Pull fleet inventory (hosts, sites, devices) with automatic `nextToken` pagination and `429 Retry-After` backoff:
-   `uv run --offline python ../../scripts/unifi_inventory.py --format table`
+   `uv run --offline python scripts/unifi_inventory.py --format table`
 4. Pull WAN telemetry (`5m` or `1h` rollup):
-   `uv run --offline python ../../scripts/unifi_isp_report.py --metric-type 1h --duration 7d`
+   `uv run --offline python scripts/unifi_isp_report.py --metric-type 1h --duration 7d`
 
 ## Guardrails
 

@@ -3,7 +3,7 @@
   "displayName": "UniFi UI & API Toolkit",
   "version": "0.1.0",
   "logo": "assets/logo.svg",
-  "description": "Skills, scripts, and knowledge base for unifi.ui.com, UniFi Site Manager API (api.ui.com), Cloud Connector proxy, local Integration APIs (Network, Protect, Access, Talk, Connect, Mobility), legacy controller APIs, SSH/CLI diagnostics, and web UI runbooks.",
+  "description": "Skills, scripts, and knowledge base for unifi.ui.com, UniFi Site Manager API (api.ui.com), Cloud Connector proxy, local Integration APIs (Network, Protect, Access, InnerSpace, Talk, Connect, Mobility), legacy controller APIs, SSH/CLI diagnostics, and web UI runbooks.",
   "author": {
     "name": "Andrew Paolucci"
   },

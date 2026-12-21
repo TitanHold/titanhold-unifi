@@ -45,7 +45,7 @@ Switch from Cloud Connector to `https://{console-ip-or-fqdn}/proxy/{application}
 - Console runs UniFi OS < 5.0.3.
 - Polling exceeds 100 req/min/console.
 - Payloads exceed 10 MB or queries take > 25s.
-- You need persistent WebSocket streams (e.g., Protect `WS /v1/subscribe/events`).
+- You need persistent WebSocket streams (e.g., Protect `WS /subscribe/events`).
 
 ## Repo Script
 

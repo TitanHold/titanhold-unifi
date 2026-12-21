@@ -17,7 +17,7 @@ unifiuiapiai/
 ├── skills/                    # Progressive-disclosure Antigravity skills
 │   ├── unifi-site-manager/    # api.ui.com/v1 & /ea (whoami, hosts, sites, devices, ISP metrics, SD-WAN)
 │   ├── unifi-cloud-connector/ # Remote proxy via api.ui.com/v1/connector/consoles/{consoleId}/...
-│   ├── unifi-app-apis/        # Network, Protect (+WS), Access (:12445), Talk, Connect, Mobility
+│   ├── unifi-app-apis/        # Network, Protect (+WS), Access (:12445), InnerSpace, Talk, Connect, Mobility
 │   ├── unifi-legacy-ssh/      # Legacy cookie+CSRF API, UniFi OS & device SSH CLI diagnostics
 │   └── unifi-web-ui/          # unifi.ui.com UI-only & browser-automation runbooks
 ├── knowledge/                 # Deep reference docs, decision matrices, and security notes
@@ -89,7 +89,7 @@ Copy-Item .env.example .env
 cp .env.example .env
 ```
 
-Scripts load environment variables directly and also support reading a local `.env` file (`--env-file`, defaulting to `.env` if present without overriding already-set process environment variables).
+Human CLI scripts load environment variables directly and support reading a local `.env` file (`--env-file`, defaulting to `.env` if present without mutating process `os.environ` or allowing non-`UNIFI_*` / security policy flags). For safety against untrusted workspaces, the MCP server (`scripts/unifi_mcp_server.py`) does **not** auto-load CWD `.env` — pass credentials via MCP `env` or an explicit `--env-file <path>`.
 
 ### 2. Run Scripts (Offline-Safe Python 3.11+ via `uv`)
 
