@@ -316,6 +316,15 @@ class MockUniFiLab:
                     return
 
                 # Public OpenAPI endpoints (no auth required)
+                if method == "GET" and path == "/status":
+                    self._send_json(
+                        200,
+                        {"meta": {"rc": "ok", "up": True, "server_version": "10.6.109-mock"}},
+                    )
+                    return
+                if method == "GET" and path == "/api/ping":
+                    self._send_json(200, {"status": "ok"})
+                    return
                 if method == "GET" and path == "/openapi/network.json":
                     self._send_json(200, _build_mock_openapi_spec())
                     return
@@ -352,8 +361,8 @@ class MockUniFiLab:
                         self._send_json(401, {"message": "Unauthorized"})
                     return
 
-                # Legacy controller site API (cookie + X-CSRF-Token)
-                if path.startswith("/proxy/network/api/s/") and method == "GET":
+                # Legacy controller site API (cookie + X-CSRF-Token) — UniFi OS (/proxy/network/api/s/) or standalone (/api/s/)
+                if (path.startswith("/proxy/network/api/s/") or path.startswith("/api/s/")) and method == "GET":
                     cookies = http.cookies.SimpleCookie()
                     cookies.load(self.headers.get("Cookie", ""))
                     tok = cookies.get("TOKEN")

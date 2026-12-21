@@ -53,12 +53,14 @@ unifiuiapiai/
 │   ├── unifi_protect_ws.py    # Local Protect WS /subscribe/events listener
 │   ├── unifi_access_webhook_verify.py # Constant-time HMAC-SHA256 webhook verifier
 │   ├── unifi_mock_server.py   # Local real-TLS/WSS Mock UniFi Lab (127.0.0.1)
+│   ├── unifi_container_verify.py # Verify containerized UniFi Network / OS Server
 │   ├── unifi_mcp_server.py    # 2-tool (unifi_search + unifi_execute) stdio MCP server
 │   └── snippets/
 │       ├── powershell.ps1     # Windows PowerShell 5.1+ snippets
 │       ├── curl.sh            # POSIX curl one-liners
 │       └── ssh_diagnostics.sh # Read-only SSH vitals & redacted mca-dump
-└── tests/                     # Offline stdlib unittest suite (mocked HTTP + plugin checks)
+├── containers/                # Digest-pinned loopback stacks (unifi-os-server & unifi-network)
+└── tests/                     # Offline stdlib unittest suite (mocked HTTP + real-TLS E2E + plugin checks)
 ```
 
 ## Surface Selection Matrix

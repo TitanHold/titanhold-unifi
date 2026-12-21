@@ -65,13 +65,27 @@ Even with zero consoles adopted, you can create a free UI account at `unifi.ui.c
 
 ---
 
-## Tier 5 — Self-Hosted UniFi OS Server (Closest to Real Hardware)
+## Tier 5 — Containerized Self-Hosted UniFi Stacks (Closest to Real Hardware)
 
-Ubiquiti offers **UniFi OS Server** (free native installers for Windows, Linux, and macOS at [ui.com/download](https://ui.com/download)), plus community Docker/Podman setups for the UniFi Network Application (e.g., `linuxserver/unifi-network-application`). Running UniFi OS Server locally gives you:
-- A real UniFi OS reverse proxy (`/proxy/network/integration/v1/...`) and real self-signed TLS cert (`--ca-bundle`).
-- Real local API key creation (*Settings -> Integrations*).
-- Real legacy cookie + `X-CSRF-Token` login (`curl.sh` / `powershell.ps1`).
-- Real linking to `unifi.ui.com` so you can test **live Cloud Connector proxy** calls through `api.ui.com` with zero physical UniFi hardware.
+Two digest-pinned, loopback-bound (`127.0.0.1`) compose stacks live under [containers/](../containers/README.md):
+
+1. **`containers/unifi-os-server/` (Full UniFi OS Server `v2.0.0`):**
+   - Exposes real UniFi OS reverse proxy (`/proxy/network/integration/v1/...`), Control Plane -> Integrations local `X-API-Key`, real self-signed TLS certs, legacy cookie + `X-CSRF-Token`, and Remote Access / **Cloud Connector proxy** once linked to a free `unifi.ui.com` account.
+   - Requires Linux cgroup v2 (`cgroup: host`, `NET_RAW`, `NET_ADMIN`).
+2. **`containers/unifi-network/` (UniFi Network Application `10.6.109-ls159` + MongoDB `8.0.40`):**
+   - Unprivileged / rootless Docker, Podman, and CI-friendly. Automatically smoke-tested on real Ubiquiti software by `.github/workflows/container-smoke.yml`.
+   - Use `scripts/unifi_container_verify.py` (or `scripts/unifiui.py container-verify`) to verify readiness, export the self-signed cert, confirm strict default TLS rejection, and probe API boundaries:
+
+```powershell
+uv run --offline python scripts/unifi_container_verify.py `
+  --url https://127.0.0.1:8443 `
+  --mode unifi-network `
+  --wait-seconds 180 `
+  --insecure-local `
+  --export-cert exports\unifi-network.pem
+```
+
+You can also install Ubiquiti's native **UniFi OS Server** installer for Windows, Linux, or macOS directly from [ui.com/download](https://ui.com/download).
 
 ---
 

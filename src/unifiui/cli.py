@@ -12,6 +12,7 @@ from typing import Any, Sequence
 from .audit import audit_inventory, format_audit_table, render_audit_html
 from .client import UniFiClient, UniFiError, redact_secret
 from .config import UniFiConfig, load_config, load_dotenv
+from .container_lab import verify_container_stack
 from .mcp_server import build_server_from_env
 from .openapi import (
     DEFAULT_ALLOWED_SPEC_HOSTS,
@@ -661,6 +662,45 @@ def run_protect_ws(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
+def run_container_verify(argv: Sequence[str] | None = None) -> int:
+    _configure_utf8_stdio()
+    parser = argparse.ArgumentParser(
+        description="Verify a running containerized UniFi Network App or UniFi OS Server instance."
+    )
+    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--url", required=True, help="Container HTTPS base URL (e.g., https://127.0.0.1:8443).")
+    parser.add_argument(
+        "--mode",
+        choices=("unifi-network", "unifi-os-server"),
+        default="unifi-network",
+        help="Container flavor to verify.",
+    )
+    parser.add_argument("--wait-seconds", type=float, default=120.0, help="Seconds to wait for readiness.")
+    parser.add_argument("--poll-interval", type=float, default=2.0, help="Seconds between readiness polls.")
+    parser.add_argument("--ca-bundle", help="Optional PEM CA/cert bundle for self-signed container TLS.")
+    parser.add_argument(
+        "--insecure-local",
+        action="store_true",
+        help="Allow self-signed TLS on local container (strictly forbidden for *.ui.com / ui.com).",
+    )
+    parser.add_argument("--export-cert", help="Optional path to save the container's TLS certificate PEM.")
+    args = parser.parse_args(argv)
+
+    cfg = load_config(args.env_file)
+    report = verify_container_stack(
+        args.url,
+        mode=args.mode,
+        wait_seconds=args.wait_seconds,
+        poll_interval=args.poll_interval,
+        ca_bundle=args.ca_bundle or cfg.ca_bundle or None,
+        insecure_local=bool(args.insecure_local),
+        export_cert=args.export_cert,
+        local_api_key=cfg.local_api_key,
+    )
+    print(redact_secret(json.dumps(report, indent=2), (cfg.local_api_key,) if cfg.local_api_key else ()))
+    return 0
+
+
 def run_mock_server(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     import time
@@ -732,6 +772,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("webhook-verify", help="Verify UniFi Access HMAC-SHA256 webhook signature.")
     sub.add_parser("protect-ws", help="Stream local UniFi Protect WebSocket events.")
     sub.add_parser("mock-server", help="Start local real-TLS/WSS Mock UniFi Lab (127.0.0.1).")
+    sub.add_parser("container-verify", help="Verify a running containerized self-hosted UniFi stack.")
     sub.add_parser("mcp", help="Run the 2-tool MCP stdio server.")
 
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -765,6 +806,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_protect_ws(rest)
         if cmd == "mock-server":
             return run_mock_server(rest)
+        if cmd == "container-verify":
+            return run_container_verify(rest)
         if cmd == "mcp":
             return run_mcp_server(rest)
         parser.error(f"Unknown command: {cmd}")
