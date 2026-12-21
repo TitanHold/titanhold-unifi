@@ -39,7 +39,7 @@ _unifi_validate_id() {
 
 _unifi_validate_subpath() {
   _sp="${1#/}"
-  _bs="$(printf '\\')"
+  _bs="$(printf '\134')"
   case "${_sp}" in
     ""|*"${_bs}"*|*'?'*|*'#'*|*//*|*"/./"*|*"/../"*|"./"*|"../"*|*"/."|*"/.."|"."|"..")
       printf '%s\n' "ERROR: Invalid subpath." >&2
