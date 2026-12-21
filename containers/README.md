@@ -2,7 +2,7 @@
 
 **Verified OCI digests:** `2026-12-21` (all `image:` references are pinned to multi-arch `linux/amd64` + `linux/arm64` digests resolved live from GHCR / Docker Hub).
 
-Two loopback-bound (`127.0.0.1`) compose stacks are provided so you can test `unifiuiapiai` against real Ubiquiti self-hosted software before physical hardware arrives.
+Two loopback-bound (`127.0.0.1`) compose stacks are provided so you can test `titanhold-unifi` against real Ubiquiti self-hosted software before physical hardware arrives.
 
 ## Choosing a Stack
 

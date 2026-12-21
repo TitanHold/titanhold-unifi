@@ -1,4 +1,4 @@
-# unifiuiapiai — Workspace Instructions
+# titanhold-unifi — Workspace Instructions
 
 This repository is a dual-use standalone toolkit and Antigravity plugin for anything related to `unifi.ui.com`, `api.ui.com`, UniFi OS consoles, application Integration APIs, legacy controller endpoints, SSH/CLI diagnostics, and browser runbooks.
 

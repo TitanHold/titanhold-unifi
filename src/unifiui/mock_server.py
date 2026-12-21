@@ -38,7 +38,7 @@ x509_extensions = v3_ca
 prompt = no
 
 [dn]
-CN = unifiuiapiai-mock-local-ca
+CN = titanhold-unifi-mock-local-ca
 
 [v3_ca]
 basicConstraints = critical,CA:TRUE

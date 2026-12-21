@@ -1,15 +1,16 @@
 {
-  "name": "unifi-ui",
-  "displayName": "UniFi UI & API Toolkit",
+  "name": "titanhold-unifi",
+  "displayName": "TitanHold UniFi UI & API Toolkit",
   "version": "0.1.0",
   "logo": "assets/logo.svg",
   "description": "Skills, scripts, and knowledge base for unifi.ui.com, UniFi Site Manager API (api.ui.com), Cloud Connector proxy, local Integration APIs (Network, Protect, Access, InnerSpace, Talk, Connect, Mobility), legacy controller APIs, SSH/CLI diagnostics, and web UI runbooks.",
   "author": {
-    "name": "Andrew Paolucci"
+    "name": "Andrew D. Paolucci (TitanHold.ca)"
   },
+  "homepage": "https://titanhold.ca",
   "repository": {
     "type": "git",
-    "url": "https://github.com/adpaolucci/unifiuiapiai"
+    "url": "https://github.com/adpaolucci/titanhold-unifi"
   },
   "suggestedPrompts": [
     "Audit my unifi.ui.com hosts, sites, and devices with unifi_inventory.py",

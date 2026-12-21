@@ -1,4 +1,4 @@
-# unifiuiapiai
+# titanhold-unifi
 
 A dual-use standalone repository **and** Antigravity plugin containing skills, reusable Python (`uv`) scripts, cross-platform shell snippets, and curated knowledge for everything related to **`unifi.ui.com`** and the UniFi API/console ecosystem.
 
@@ -7,7 +7,7 @@ A dual-use standalone repository **and** Antigravity plugin containing skills, r
 ## What's Inside
 
 ```text
-unifiuiapiai/
+titanhold-unifi/
 ├── plugin.json                # Antigravity plugin manifest (installable as a bundle)
 ├── assets/logo.svg            # Square plugin icon (transparent background)
 ├── .github/workflows/ci.yml   # Ubuntu + Windows PowerShell 5.1 CI (SHA-256 compatible)
@@ -136,6 +136,7 @@ uv run --offline python -m unittest discover -s tests -v
 
 ### 3. Use as an Antigravity Plugin or Workspace
 
+- **Humans**: Read [docs/README.md](./docs/README.md) and [CONTRIBUTING.md](./CONTRIBUTING.md).
 - **As a workspace:** Open this folder directly — `.agents/skills.json` automatically registers `skills/`, and `AGENTS.md` loads workspace guardrails.
 - **As a standalone plugin:** Copy or symlink the repo root into `~/.gemini/config/plugins/unifi-ui/` (or publish/install via your plugin workflow). `plugin.json`, `rules/AGENTS.md`, and `skills/` are already laid out in native plugin format.
 

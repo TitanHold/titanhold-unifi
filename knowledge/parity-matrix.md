@@ -1,6 +1,6 @@
 # AI Tool / Skill ↔ Human Equivalent Parity Matrix
 
-**Standing repo invariant:** Every AI-facing tool or skill in `unifiuiapiai` should have a human-accessible equivalent (CLI subcommand, script, shell snippet, or printable runbook). Prefer sharing a single underlying Python function so AI and human paths behave identically.
+**Standing repo invariant:** Every AI-facing tool or skill in `titanhold-unifi` should have a human-accessible equivalent (CLI subcommand, script, shell snippet, or printable runbook). Prefer sharing a single underlying Python function so AI and human paths behave identically.
 
 | AI Tool or Skill | Human Equivalent(s) | Shared Implementation / Notes |
 | --- | --- | --- |

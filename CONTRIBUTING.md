@@ -1,4 +1,4 @@
-# Contributing to unifiuiapiai
+# Contributing to titanhold-unifi
 
 ## Adding Knowledge
 
@@ -19,7 +19,7 @@
 2. Keep runtime dependencies at zero (Python 3.11+ stdlib) unless a dependency is clearly justified, vetted against GitHub Advisories, and documented.
 3. Default every script to read-only operations and keep TLS verification enabled by default.
 4. Support `--offline-fixture` where practical so scripts can be verified without live credentials.
-5. Keep `scripts/snippets/powershell.ps1` compatible with Windows PowerShell 5.1 (no `&&`, no `??`, CRLF line endings via `.gitattributes`, BOM-free UTF-8).
+5. Keep `scripts/snippets/powershell.ps1` compatible with Windows PowerShell 5.1 (no `&&`, no `??`, LF line endings via `.gitattributes`, BOM-free UTF-8).
 
 ## Verification Before Commit
 
