@@ -1,0 +1,44 @@
+test_scripts_run_offline (test_cli.TestCliAndScripts.test_scripts_run_offline) ... ok
+test_summarize_inventory (test_cli.TestCliAndScripts.test_summarize_inventory) ... ok
+test_summarize_isp_metrics (test_cli.TestCliAndScripts.test_summarize_isp_metrics) ... ok
+test_429_exhaustion_raises_structured_error_with_redaction (test_client.TestClient.test_429_exhaustion_raises_structured_error_with_redaction) ... ok
+test_429_retry_after_and_recovery (test_client.TestClient.test_429_retry_after_and_recovery) ... ok
+test_connector_proxy_timeout_clamped_and_path_validated (test_client.TestClient.test_connector_proxy_timeout_clamped_and_path_validated) ... ok
+test_dotenv_and_redacted_config_summary (test_client.TestClient.test_dotenv_and_redacted_config_summary) ... ok
+test_pagination_aborts_on_max_pages (test_client.TestClient.test_pagination_aborts_on_max_pages) ... ok
+test_pagination_aborts_on_repeated_token (test_client.TestClient.test_pagination_aborts_on_repeated_token) ... ok
+test_pagination_next_token (test_client.TestClient.test_pagination_next_token) ... ok
+test_parse_retry_after_and_redact (test_client.TestClient.test_parse_retry_after_and_redact) ... ok
+test_read_only_guard_and_query_post_allowlist (test_client.TestClient.test_read_only_guard_and_query_post_allowlist) ... ok
+test_tls_and_https_guards (test_client.TestClient.test_tls_and_https_guards) ... ok
+test_whoami_and_repr_redacts_key (test_client.TestClient.test_whoami_and_repr_redacts_key) ... ok
+test_mixed_severities_and_escaped_html (test_extras.TestAuditAndHtml.test_mixed_severities_and_escaped_html) ... ok
+test_unknown_is_never_healthy (test_extras.TestAuditAndHtml.test_unknown_is_never_healthy) ... ok
+test_all_new_scripts_run_offline (test_extras.TestNewParityScripts.test_all_new_scripts_run_offline) ... ok
+test_fixture_playback (test_extras.TestProtectWs.test_fixture_playback) ... ok
+test_frame_roundtrip_short_and_extended (test_extras.TestProtectWs.test_frame_roundtrip_short_and_extended) ... ok
+test_url_and_rfc6455_vectors (test_extras.TestProtectWs.test_url_and_rfc6455_vectors) ... ok
+test_timestamped_prefixed_and_raw_hex (test_extras.TestWebhookVerifier.test_timestamped_prefixed_and_raw_hex) ... ok
+test_protocol_lifecycle_and_two_tools (test_mcp_server.TestMCPServer.test_protocol_lifecycle_and_two_tools) ... ok
+test_serve_stdio_handles_parse_error (test_mcp_server.TestMCPServer.test_serve_stdio_handles_parse_error) ... ok
+test_stdio_subprocess_end_to_end (test_mcp_server.TestMCPServer.test_stdio_subprocess_end_to_end) ... ok
+test_unifi_execute_dual_lock_writes_and_query_post (test_mcp_server.TestMCPServer.test_unifi_execute_dual_lock_writes_and_query_post) ... ok
+test_unifi_execute_surfaces_and_error_redaction (test_mcp_server.TestMCPServer.test_unifi_execute_surfaces_and_error_redaction) ... ok
+test_unifi_execute_unconfigured_and_rejects_secret_arg (test_mcp_server.TestMCPServer.test_unifi_execute_unconfigured_and_rejects_secret_arg) ... ok
+test_unifi_search_missing_specs_gives_hint (test_mcp_server.TestMCPServer.test_unifi_search_missing_specs_gives_hint) ... ok
+test_unifi_search_openapi_and_knowledge_no_creds (test_mcp_server.TestMCPServer.test_unifi_search_openapi_and_knowledge_no_creds) ... ok
+test_cli_script_search_and_diff_offline (test_openapi.TestOpenApiTooling.test_cli_script_search_and_diff_offline) ... ok
+test_diff_detects_added_removed_and_changed (test_openapi.TestOpenApiTooling.test_diff_detects_added_removed_and_changed) ... ok
+test_search_filters_by_query_and_method (test_openapi.TestOpenApiTooling.test_search_filters_by_query_and_method) ... ok
+test_validate_spec_url_guards (test_openapi.TestOpenApiTooling.test_validate_spec_url_guards) ... ok
+test_agents_skills_json (test_repo_structure.TestRepoStructure.test_agents_skills_json) ... ok
+test_no_committed_secrets (test_repo_structure.TestRepoStructure.test_no_committed_secrets) ... ok
+test_parity_matrix_covers_all_skills_and_mcp_tools (test_repo_structure.TestRepoStructure.test_parity_matrix_covers_all_skills_and_mcp_tools) ... ok
+test_plugin_manifest_schema (test_repo_structure.TestRepoStructure.test_plugin_manifest_schema) ... ok
+test_relative_markdown_links (test_repo_structure.TestRepoStructure.test_relative_markdown_links) ... ok
+test_skills_frontmatter (test_repo_structure.TestRepoStructure.test_skills_frontmatter) ... ok
+
+----------------------------------------------------------------------
+Ran 39 tests in 2.205s
+
+OK
