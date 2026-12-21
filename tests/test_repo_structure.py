@@ -37,6 +37,16 @@ class TestRepoStructure(unittest.TestCase):
         self.assertEqual(unknown, set(), msg=f"Disallowed top-level plugin.json fields: {unknown}")
         self.assertRegex(manifest["name"], r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
         self.assertLessEqual(len(manifest.get("suggestedPrompts", [])), 3)
+        if manifest.get("logo"):
+            self.assertTrue((ROOT / manifest["logo"]).is_file(), msg=f"Missing logo asset: {manifest['logo']}")
+
+    def test_parity_matrix_covers_all_skills_and_mcp_tools(self) -> None:
+        matrix = (ROOT / "knowledge" / "parity-matrix.md").read_text(encoding="utf-8")
+        for skill_dir in sorted((ROOT / "skills").iterdir()):
+            if skill_dir.is_dir():
+                self.assertIn(skill_dir.name, matrix, msg=f"Skill missing from parity-matrix.md: {skill_dir.name}")
+        for tool_name in ("unifi_search", "unifi_execute"):
+            self.assertIn(tool_name, matrix, msg=f"MCP tool missing from parity-matrix.md: {tool_name}")
 
     def test_agents_skills_json(self) -> None:
         cfg = json.loads((ROOT / ".agents" / "skills.json").read_text(encoding="utf-8"))

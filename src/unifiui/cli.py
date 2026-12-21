@@ -8,8 +8,10 @@ from pathlib import Path
 import sys
 from typing import Any, Sequence
 
+from .audit import audit_inventory, format_audit_table, render_audit_html
 from .client import UniFiClient, UniFiError
 from .config import UniFiConfig, load_config
+from .mcp_server import build_server_from_env
 from .openapi import (
     DEFAULT_ALLOWED_SPEC_HOSTS,
     diff_openapi_specs,
@@ -17,7 +19,8 @@ from .openapi import (
     load_openapi_spec,
     search_openapi_spec,
 )
-from .mcp_server import build_server_from_env
+from .protect_ws import iter_events_from_fixture, stream_protect_events
+from .webhook import verify_access_webhook_signature
 
 
 def load_fixture_json(path: str | Path) -> Any:
@@ -338,6 +341,264 @@ def run_openapi_tool(argv: Sequence[str] | None = None) -> int:
     return 1
 
 
+def run_sdwan(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="List UniFi Site Magic / SD-WAN configs and optional status.")
+    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--config-id", help="Optional SD-WAN config ID to query live status.")
+    parser.add_argument("--format", choices=("table", "json"), default="table")
+    parser.add_argument("--offline-fixture", help="JSON fixture for sd-wan-configs or status response.")
+    args = parser.parse_args(argv)
+
+    if args.offline_fixture:
+        data = load_fixture_json(args.offline_fixture)
+    else:
+        cfg = load_config(args.env_file)
+        client = _make_cloud_client(cfg)
+        if args.config_id:
+            data = client.get_sd_wan_config_status(args.config_id)
+        else:
+            data = client.list_sd_wan_configs()
+
+    if args.format == "json":
+        print(json.dumps(data, indent=2))
+    else:
+        items = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [data])
+        print(f"SD-WAN Entries ({len(items)}):")
+        if not items:
+            print("  (none)")
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            cid = item.get("id") or "-"
+            name = item.get("name") or "-"
+            status = item.get("status") or item.get("state") or "unknown"
+            print(f"  - {cid}  name={name}  status={status}")
+    return 0
+
+
+def run_audit(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Read-only UniFi fleet posture audit (UNKNOWN is never treated as HEALTHY)."
+    )
+    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--page-size", type=int, default=50, help="Pagination page size.")
+    parser.add_argument("--include-isp", action="store_true", help="Include 1h/7d ISP metrics in online audit.")
+    parser.add_argument("--include-sdwan", action="store_true", help="Include SD-WAN configs in online audit.")
+    parser.add_argument("--offline-fixture", help="JSON fixture with hosts/sites/devices (and optional isp_metrics/sdwan_configs).")
+    parser.add_argument("--format", choices=("table", "json"), default="table")
+    parser.add_argument("--html-out", help="Optional path to write standalone escaped HTML dashboard.")
+    args = parser.parse_args(argv)
+
+    isp_data = None
+    sdwan_data = None
+    if args.offline_fixture:
+        raw = load_fixture_json(args.offline_fixture)
+        inv = raw
+        isp_data = raw.get("isp_metrics")
+        sdwan_data = raw.get("sdwan_configs")
+    else:
+        cfg = load_config(args.env_file)
+        client = _make_cloud_client(cfg)
+        inv = {
+            "hosts": client.list_hosts(page_size=args.page_size),
+            "sites": client.list_sites(page_size=args.page_size),
+            "devices": client.list_devices(page_size=args.page_size),
+        }
+        if args.include_isp:
+            isp_data = client.get_isp_metrics("1h", duration="7d")
+        if args.include_sdwan:
+            sdwan_data = client.list_sd_wan_configs()
+
+    report = audit_inventory(inv, isp_metrics=isp_data, sdwan_configs=sdwan_data)
+    if args.html_out:
+        out_path = Path(args.html_out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(render_audit_html(report), encoding="utf-8")
+
+    if args.format == "json":
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_audit_table(report))
+        if args.html_out:
+            print(f"\nHTML report written to: {args.html_out}")
+    return 0
+
+
+def run_search(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Human CLI equivalent of MCP unifi_search (OpenAPI JSON + knowledge/ docs)."
+    )
+    parser.add_argument("--query", default="", help="Substring query.")
+    parser.add_argument("--scope", choices=("all", "openapi", "knowledge"), default="all")
+    parser.add_argument("--app", help="Filter spec/doc filename (e.g., network, protect, innerspace).")
+    parser.add_argument("--method", help="Filter OpenAPI HTTP method.")
+    parser.add_argument("--path", help="Exact OpenAPI path filter (pairs with --detail).")
+    parser.add_argument("--detail", action="store_true", help="Include full OpenAPI operation schema.")
+    parser.add_argument("--limit", type=int, default=15, help="Max matches per category (1..50).")
+    parser.add_argument("--openapi-dir", help="Override OpenAPI JSON directory.")
+    parser.add_argument("--knowledge-dir", help="Override knowledge Markdown directory.")
+    parser.add_argument("--format", choices=("table", "json"), default="table")
+    args = parser.parse_args(argv)
+
+    server = build_server_from_env(
+        env_file=None,
+        openapi_dir=args.openapi_dir,
+        knowledge_dir=args.knowledge_dir,
+    )
+    payload, is_err = server._run_search(  # noqa: SLF001 - intentional single code path for AI/human parity
+        {
+            k: v
+            for k, v in {
+                "query": args.query,
+                "scope": args.scope,
+                "app": args.app,
+                "method": args.method.upper() if args.method else None,
+                "path": args.path,
+                "detail": args.detail,
+                "limit": args.limit,
+            }.items()
+            if v is not None
+        }
+    )
+    if args.format == "json" or is_err:
+        print(json.dumps(payload, indent=2))
+        return 1 if is_err else 0
+
+    eps = payload.get("endpoint_matches", [])
+    kbs = payload.get("knowledge_matches", [])
+    print(f"OpenAPI specs loaded: {', '.join(payload.get('openapi_specs_loaded', [])) or '(none)'}")
+    if payload.get("hint"):
+        print(f"Hint: {payload['hint']}")
+    print(f"\nEndpoints ({len(eps)}):")
+    for rec in eps:
+        print(f"  {rec['method']:<7} {rec['path']:<48} {rec['summary']} [{rec['spec']}]")
+        if args.detail and "operation_detail" in rec:
+            print(json.dumps(rec["operation_detail"], indent=4))
+    print(f"\nKnowledge ({len(kbs)}):")
+    for hit in kbs:
+        print(f"  {hit['file']}:{hit['line']} ({hit['heading']}): {hit['snippet']}")
+    return 0
+
+
+def run_request(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Human CLI equivalent of MCP unifi_execute across all 4 UniFi API surfaces."
+    )
+    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument(
+        "--surface",
+        required=True,
+        choices=("site_manager", "cloud_connector", "local_integration", "access_local"),
+    )
+    parser.add_argument("--path", required=True, help="Target API path.")
+    parser.add_argument("--method", default="GET", help="HTTP verb (default: GET).")
+    parser.add_argument("--console-id", help="Host/console ID for cloud_connector.")
+    parser.add_argument(
+        "--app",
+        choices=("network", "protect", "access", "talk", "connect", "innerspace"),
+        help="App for cloud_connector or local_integration.",
+    )
+    parser.add_argument("--params-json", help="Optional JSON string of query parameters.")
+    parser.add_argument("--body-file", help="Optional JSON payload file.")
+    parser.add_argument("--paginate", action="store_true", help="Follow nextToken pages (site_manager GET).")
+    parser.add_argument("--max-pages", type=int, default=10, help="Max pagination pages (1..20).")
+    parser.add_argument("--timeout", type=float, default=25.0, help="Timeout seconds (clamped <=25s on proxy).")
+    parser.add_argument("--allow-writes", action="store_true", help="Explicitly allow non-read-only methods.")
+    parser.add_argument("--insecure-local", action="store_true", help="Allow self-signed TLS on LAN console only.")
+    parser.add_argument("--offline-fixture", help="JSON fixture to print instead of hitting network.")
+    args = parser.parse_args(argv)
+
+    if args.offline_fixture:
+        print(json.dumps(load_fixture_json(args.offline_fixture), indent=2))
+        return 0
+
+    server = build_server_from_env(env_file=args.env_file)
+    server.allow_writes_env = bool(args.allow_writes)
+    server.allow_insecure_local = bool(args.insecure_local)
+
+    req_args: dict[str, Any] = {
+        "surface": args.surface,
+        "path": args.path,
+        "method": args.method.upper(),
+        "paginate": args.paginate,
+        "max_pages": args.max_pages,
+        "timeout_seconds": args.timeout,
+        "confirm_write": bool(args.allow_writes),
+    }
+    if args.console_id:
+        req_args["console_id"] = args.console_id
+    if args.app:
+        req_args["app"] = args.app
+    if args.params_json:
+        req_args["params"] = json.loads(args.params_json)
+    if args.body_file:
+        req_args["body"] = load_fixture_json(args.body_file)
+
+    payload, is_err = server._run_execute(req_args)  # noqa: SLF001 - intentional single code path for AI/human parity
+    print(json.dumps(payload, indent=2))
+    return 1 if is_err else 0
+
+
+def run_webhook_verify(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify a UniFi Access HMAC-SHA256 webhook signature.")
+    parser.add_argument("--body-file", required=True, help="Path to raw webhook request body bytes.")
+    parser.add_argument("--signature", required=True, help="Signature header value (t=...,v1=..., sha256=..., or hex).")
+    parser.add_argument(
+        "--secret-env",
+        default="UNIFI_ACCESS_WEBHOOK_SECRET",
+        help="Environment variable holding the shared webhook secret.",
+    )
+    parser.add_argument("--tolerance", type=int, default=300, help="Replay window seconds for t=/v1= headers.")
+    args = parser.parse_args(argv)
+
+    import os
+
+    secret = os.environ.get(args.secret_env, "")
+    raw_body = Path(args.body_file).read_bytes()
+    result = verify_access_webhook_signature(
+        raw_body,
+        args.signature,
+        secret,
+        tolerance_seconds=args.tolerance,
+    )
+    print(json.dumps(result.to_dict(), indent=2))
+    return 0 if result.valid else 1
+
+
+def run_protect_ws(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Stream local UniFi Protect WebSocket events (WS /proxy/protect/integration/v1/subscribe/events)."
+    )
+    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--console-url", help="Local console https:// URL (defaults to UNIFI_CONSOLE_URL).")
+    parser.add_argument("--max-events", type=int, help="Stop after N events.")
+    parser.add_argument("--duration", type=float, help="Stop after N seconds.")
+    parser.add_argument("--ca-bundle", help="Optional CA certificate PEM for self-signed console.")
+    parser.add_argument("--insecure-local", action="store_true", help="Skip TLS verify on trusted LAN only.")
+    parser.add_argument("--offline-fixture", help="JSON array or NDJSON fixture file for offline playback.")
+    args = parser.parse_args(argv)
+
+    if args.offline_fixture:
+        for ev in iter_events_from_fixture(args.offline_fixture, max_events=args.max_events):
+            print(json.dumps(ev))
+        return 0
+
+    cfg = load_config(args.env_file)
+    console_url = args.console_url or cfg.console_url
+    if not console_url:
+        raise UniFiError("Pass --console-url or set UNIFI_CONSOLE_URL.")
+    for text in stream_protect_events(
+        console_url,
+        cfg.local_api_key,
+        ca_bundle=args.ca_bundle or cfg.ca_bundle or None,
+        insecure=args.insecure_local,
+        max_events=args.max_events,
+        duration_seconds=args.duration,
+    ):
+        print(text, flush=True)
+    return 0
+
+
 def run_mcp_server(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run the 2-tool (unifi_search + unifi_execute) UniFi MCP stdio server."
@@ -361,8 +622,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("health", help="Check env readiness and optional /v1/whoami.")
     sub.add_parser("inventory", help="List hosts, sites, and devices.")
     sub.add_parser("isp-report", help="Summarize ISP WAN metrics.")
+    sub.add_parser("sdwan", help="List Site Magic / SD-WAN configs and status.")
+    sub.add_parser("audit", help="Run read-only fleet posture audit (table/JSON/HTML).")
+    sub.add_parser("search", help="Search OpenAPI specs and knowledge/ docs.")
+    sub.add_parser("request", help="Execute validated call across all 4 API surfaces.")
     sub.add_parser("proxy", help="Query a console via Cloud Connector proxy.")
     sub.add_parser("openapi", help="Search, diff, or fetch OpenAPI JSON specs.")
+    sub.add_parser("webhook-verify", help="Verify UniFi Access HMAC-SHA256 webhook signature.")
+    sub.add_parser("protect-ws", help="Stream local UniFi Protect WebSocket events.")
     sub.add_parser("mcp", help="Run the 2-tool MCP stdio server.")
 
     args_list = list(sys.argv[1:] if argv is None else argv)
@@ -378,10 +645,22 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_inventory(rest)
         if cmd == "isp-report":
             return run_isp_report(rest)
+        if cmd == "sdwan":
+            return run_sdwan(rest)
+        if cmd == "audit":
+            return run_audit(rest)
+        if cmd == "search":
+            return run_search(rest)
+        if cmd == "request":
+            return run_request(rest)
         if cmd == "proxy":
             return run_connector_proxy(rest)
         if cmd == "openapi":
             return run_openapi_tool(rest)
+        if cmd == "webhook-verify":
+            return run_webhook_verify(rest)
+        if cmd == "protect-ws":
+            return run_protect_ws(rest)
         if cmd == "mcp":
             return run_mcp_server(rest)
         parser.error(f"Unknown command: {cmd}")

@@ -79,3 +79,51 @@ unifi_access_doors() {
     -H "Accept: application/json" \
     -H "Authorization: Bearer ${UNIFI_ACCESS_TOKEN}"
 }
+
+# 8. Site Magic / SD-WAN configs (Site Manager API)
+unifi_sdwan_configs() {
+  : "${UNIFI_API_KEY:?Set UNIFI_API_KEY first}"
+  curl -fsSL "https://api.ui.com/v1/sd-wan-configs" \
+    -H "Accept: application/json" \
+    -H "X-API-Key: ${UNIFI_API_KEY}"
+}
+
+# 9. InnerSpace floor plans via Cloud Connector (UniFi OS >= 5.0.3)
+unifi_innerspace_floor_plans() {
+  : "${UNIFI_API_KEY:?Set UNIFI_API_KEY first}"
+  console_id="${1:?Usage: unifi_innerspace_floor_plans <consoleId>}"
+  unifi_proxy_get "${console_id}" "innerspace" "floor_plans"
+}
+
+# 10. Legacy unofficial Network controller GET (cookie + X-CSRF-Token)
+# Use ONLY when official integration/v1 lacks the needed field.
+unifi_legacy_get() {
+  : "${UNIFI_CONSOLE_URL:?Set UNIFI_CONSOLE_URL (e.g. https://192.168.1.1)}"
+  : "${UNIFI_LEGACY_USER:?Set UNIFI_LEGACY_USER}"
+  : "${UNIFI_LEGACY_PASS:?Set UNIFI_LEGACY_PASS}"
+  subpath="${1:?Usage: unifi_legacy_get <api-path-after-/api/s/site/>}"
+  site="${UNIFI_LEGACY_SITE:-default}"
+  cookie_jar="$(mktemp)"
+  hdr_file="$(mktemp)"
+  trap 'rm -f "${cookie_jar}" "${hdr_file}"' EXIT INT TERM
+  ca_flag=""
+  [ -n "${UNIFI_CA_BUNDLE:-}" ] && ca_flag="--cacert"
+  login_body="$(python3 -c 'import json,os; print(json.dumps({"username": os.environ["UNIFI_LEGACY_USER"], "password": os.environ["UNIFI_LEGACY_PASS"]}))')"
+  if [ -n "${ca_flag}" ]; then
+    curl -fsSL --cacert "${UNIFI_CA_BUNDLE}" -c "${cookie_jar}" -D "${hdr_file}" \
+      -X POST "${UNIFI_CONSOLE_URL%/}/api/auth/login" \
+      -H "Content-Type: application/json" -d "${login_body}" >/dev/null
+    csrf="$(awk 'tolower($1)=="x-csrf-token:" {print $2}' "${hdr_file}" | tr -d '\r')"
+    curl -fsSL --cacert "${UNIFI_CA_BUNDLE}" -b "${cookie_jar}" \
+      -H "Accept: application/json" -H "X-CSRF-Token: ${csrf}" \
+      "${UNIFI_CONSOLE_URL%/}/proxy/network/api/s/${site}/${subpath#/}"
+  else
+    curl -fsSL -c "${cookie_jar}" -D "${hdr_file}" \
+      -X POST "${UNIFI_CONSOLE_URL%/}/api/auth/login" \
+      -H "Content-Type: application/json" -d "${login_body}" >/dev/null
+    csrf="$(awk 'tolower($1)=="x-csrf-token:" {print $2}' "${hdr_file}" | tr -d '\r')"
+    curl -fsSL -b "${cookie_jar}" \
+      -H "Accept: application/json" -H "X-CSRF-Token: ${csrf}" \
+      "${UNIFI_CONSOLE_URL%/}/proxy/network/api/s/${site}/${subpath#/}"
+  fi
+}

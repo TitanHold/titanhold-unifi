@@ -19,6 +19,9 @@ Curated, source-dated reference documentation for `unifi.ui.com`, `api.ui.com`, 
 | [api-changelog-and-sources.md](./api-changelog-and-sources.md) | Upstream links, verification log, and drift-tracking template |
 | [ecosystem-landscape.md](./ecosystem-landscape.md) | Public UniFi API/MCP/skill/CLI/IaC projects surveyed `2026-12-21` + license hygiene |
 | [mcp-architecture-design.md](./mcp-architecture-design.md) | Compact 2-tool (`unifi_search` + `unifi_execute`) MCP blueprint |
+| [parity-matrix.md](./parity-matrix.md) | Living AI tool / skill ↔ human-equivalent parity matrix |
+| [troubleshooting-and-errors.md](./troubleshooting-and-errors.md) | HTTP status playbook, Cloud Connector limits, TLS, CSRF, L3 adoption, SSH triage |
+| [websockets-and-webhooks.md](./websockets-and-webhooks.md) | Protect `WS /subscribe/events`, Access HMAC webhooks, unofficial Network WS notes |
 
 ## Decision Matrix: Which Surface Should I Use?
 

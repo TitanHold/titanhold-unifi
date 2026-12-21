@@ -41,3 +41,12 @@ Check the live OpenAPI spec at [developer.ui.com/network](https://developer.ui.c
 - Before mutating `/firewall/policies`, `/acl-rules`, `/networks`, or Wi-Fi broadcasts: snapshot the current `GET` response to a local gitignored `exports/` file so you have a rollback reference.
 - Prefer read-only Viewer-backed keys for inventory and monitoring jobs.
 - If a classic Network field is missing from `integration/v1` (e.g., older site settings or legacy DPI tables), consult [legacy-and-ssh.md](../legacy-and-ssh.md) and note the unofficial risk.
+
+## Zone-Based Firewall & Version Compatibility Notes
+
+- **Network 9.x–11.x / UniFi OS 4.x–5.x:** Modern releases expose zone-based firewall policies and custom zones; exact sub-paths and enum fields evolve across `9.x`, `10.x`, and `11.x` releases. Always confirm against the live console's OpenAPI spec (`scripts/unifi_openapi_tool.py diff`) before pushing rule edits.
+- **Cloud Connector requirement:** Remote proxied calls require **UniFi OS >= 5.0.3** (local direct calls work independently of Cloud Connector).
+- **Backup-before-write recipe:**
+  ```powershell
+  uv run --offline python scripts/unifi_request.py --surface cloud_connector --console-id <HOST_ID> --app network --path sites/<SITE_ID>/firewall/policies > exports/fw-backup.json
+  ```

@@ -40,3 +40,11 @@ When automating `unifi.ui.com` in a browser subagent or manual session:
 - Let the user perform login, SSO, MFA, payment, and CAPTCHA steps directly.
 - Perform read-only inspection first and confirm the exact console/site name before clicking **Apply**, **Upgrade**, **Restart**, **Remove**, **Reset**, or **Delete**.
 - Avoid screenshotting or storing pages that display visible API keys, Wi-Fi PSKs, VPN secrets, or recovery codes.
+
+## 5. Printable Key Rotation & Upgrade Checklist
+
+1. [ ] Create a **replacement** API key under the same Viewer / role account first (do not revoke the old key yet).
+2. [ ] Update `.env` / secrets manager and verify with `uv run --offline python scripts/unifi_health_check.py --online`.
+3. [ ] Update any scheduled jobs / MCP configs, then revoke the old key in `unifi.ui.com` -> *Settings -> API Keys*.
+4. [ ] Before UniFi OS / Network upgrades: download/verify a backup (keep `.unf`/`.backup` outside Git), note current version from `unifi_inventory.py`, and review release notes for breaking API changes.
+5. [ ] After upgrades: run `unifi_audit.py --include-isp --include-sdwan` and diff OpenAPI specs (`unifi_openapi_tool.py diff`).

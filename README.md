@@ -9,6 +9,8 @@ A dual-use standalone repository **and** Antigravity plugin containing skills, r
 ```text
 unifiuiapiai/
 ├── plugin.json                # Antigravity plugin manifest (installable as a bundle)
+├── assets/logo.svg            # Square plugin icon (transparent background)
+├── .github/workflows/ci.yml   # Ubuntu + Windows PowerShell 5.1 CI (SHA-256 compatible)
 ├── AGENTS.md                  # Workspace agent instructions & safety guardrails
 ├── rules/AGENTS.md            # Plugin-scoped always-on rules
 ├── .agents/skills.json        # Auto-exposes skills/ when opened as a workspace
@@ -31,18 +33,29 @@ unifiuiapiai/
 │   ├── auth-and-security.md
 │   ├── api-changelog-and-sources.md
 │   ├── ecosystem-landscape.md   # Survey of public UniFi MCP, skill, CLI & IaC repos
-│   └── mcp-architecture-design.md # 2-tool (search + execute) MCP blueprint
-├── src/unifiui/               # Zero-dependency Python 3.11+ core client, OpenAPI helper & CLI
+│   ├── mcp-architecture-design.md # 2-tool (search + execute) MCP blueprint
+│   ├── parity-matrix.md         # AI tool / skill <-> human equivalent matrix
+│   ├── troubleshooting-and-errors.md # HTTP status, TLS, CSRF, L3 & SSH playbook
+│   └── websockets-and-webhooks.md    # Protect WS, Access HMAC webhooks, Network WS notes
+├── src/unifiui/               # Zero-dependency Python 3.11+ core client, OpenAPI, audit, WS & MCP
 ├── scripts/                   # Ready-to-run automation scripts & shell snippets
+│   ├── unifiui.py             # Unified CLI entrypoint for all subcommands
 │   ├── unifi_health_check.py
 │   ├── unifi_inventory.py
 │   ├── unifi_isp_report.py
+│   ├── unifi_sdwan.py
+│   ├── unifi_audit.py         # Read-only posture audit (table/JSON/HTML)
+│   ├── unifi_search.py        # Human equivalent of MCP unifi_search
+│   ├── unifi_request.py       # Human equivalent of MCP unifi_execute (4 surfaces)
 │   ├── unifi_connector_proxy.py
 │   ├── unifi_openapi_tool.py  # Search, diff, and fetch OpenAPI JSON specs
+│   ├── unifi_protect_ws.py    # Local Protect WS /subscribe/events listener
+│   ├── unifi_access_webhook_verify.py # Constant-time HMAC-SHA256 webhook verifier
 │   ├── unifi_mcp_server.py    # 2-tool (unifi_search + unifi_execute) stdio MCP server
 │   └── snippets/
 │       ├── powershell.ps1     # Windows PowerShell 5.1+ snippets
-│       └── curl.sh            # POSIX curl one-liners
+│       ├── curl.sh            # POSIX curl one-liners
+│       └── ssh_diagnostics.sh # Read-only SSH vitals & redacted mca-dump
 └── tests/                     # Offline stdlib unittest suite (mocked HTTP + plugin checks)
 ```
 
@@ -104,6 +117,13 @@ uv run --offline python scripts/unifi_openapi_tool.py diff --old old.json --new 
 # Run the compact 2-tool MCP stdio server (copy mcp_config.example.json into your client)
 uv run --offline python scripts/unifi_mcp_server.py
 
+# Human equivalents of both MCP tools & unified CLI entrypoint
+uv run --offline python scripts/unifi_search.py --query firewall
+uv run --offline python scripts/unifi_request.py --surface site_manager --path /v1/whoami
+uv run --offline python scripts/unifi_sdwan.py --format table
+uv run --offline python scripts/unifi_audit.py --include-isp --include-sdwan --html-out exports/audit.html
+uv run --offline python scripts/unifiui.py --help
+
 # Run offline tests & plugin validation
 uv run --offline python -m unittest discover -s tests -v
 ```
@@ -118,7 +138,5 @@ uv run --offline python -m unittest discover -s tests -v
 ## Roadmap Ideas
 
 - Wire `mcp_config.example.json` into a live client against a Viewer/View-Only API key and cached `developer.ui.com` OpenAPI specs.
-- Add a Protect WebSocket event listener script (`WS /v1/subscribe/events`).
-- Add an Access webhook signature verifier helper.
-- Add an optional read-only MCP server wrapper once live workflows stabilize.
-- Add a square SVG/PNG logo at `assets/logo.svg` referenced from `plugin.json`.
+- Record live-verified firmware/app response shapes (scrubbed) in [knowledge/api-changelog-and-sources.md](./knowledge/api-changelog-and-sources.md).
+- Add Talk/Connect/Carrier Fabric OpenAPI notes once verified against target firmware and `developer.ui.com`.

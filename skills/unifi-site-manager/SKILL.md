@@ -33,6 +33,9 @@ Use the Site Manager Cloud API (`https://api.ui.com/v1`) for multi-site visibili
 ## References
 
 - [Site Manager API Reference](../../knowledge/site-manager-api.md)
+- [Troubleshooting & Errors](../../knowledge/troubleshooting-and-errors.md)
+- [Human SD-WAN Script](../../scripts/unifi_sdwan.py)
+- [Human Posture Audit Script](../../scripts/unifi_audit.py)
 - [Auth & Security](../../knowledge/auth-and-security.md)
 - [PowerShell 5.1 Snippets](../../scripts/snippets/powershell.ps1)
 - [POSIX curl Snippets](../../scripts/snippets/curl.sh)

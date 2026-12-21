@@ -24,6 +24,7 @@ Always prefer the safest, most official interface that supports the task:
 ## Runtime & Repo Conventions
 
 - **Python (`uv`) primary, stdlib-first:** Core client code in `src/unifiui/` uses only Python 3.11+ standard library modules so scripts work cleanly offline (`uv run --offline`) with zero third-party runtime dependency churn.
+- **AI ↔ Human Parity:** Every AI tool (`unifi_search`, `unifi_execute`) or skill should have a matching human-accessible CLI script, snippet, or runbook (reuse shared logic in `src/unifiui/`). Update [knowledge/parity-matrix.md](knowledge/parity-matrix.md) when adding tools or skills.
 - **Verification before commit:** Run:
   - `uv run --offline python -m unittest discover -s tests -v`
   - Keep `plugin.json` restricted to documented top-level fields (`name`, `displayName`, `version`, `description`, `logo`, `suggestedPrompts`, `author`, `homepage`, `repository`, `disabled`).

@@ -11,8 +11,10 @@ from .client import (
     validate_identifier,
     validate_proxy_subpath,
 )
+from .audit import audit_inventory, format_audit_table, render_audit_html
 from .config import UniFiConfig, load_config, load_dotenv
 from .openapi import diff_openapi_specs, fetch_openapi_spec, load_openapi_spec, search_openapi_spec
+from .webhook import WebhookVerificationResult, verify_access_webhook_signature
 
 __version__ = "0.1.0"
 
@@ -23,15 +25,20 @@ __all__ = [
     "UniFiClient",
     "UniFiConfig",
     "UniFiError",
+    "WebhookVerificationResult",
     "__version__",
+    "audit_inventory",
     "diff_openapi_specs",
     "fetch_openapi_spec",
+    "format_audit_table",
     "load_config",
     "load_dotenv",
     "load_openapi_spec",
     "redact_secret",
+    "render_audit_html",
     "search_openapi_spec",
     "validate_https_url",
     "validate_identifier",
     "validate_proxy_subpath",
+    "verify_access_webhook_signature",
 ]

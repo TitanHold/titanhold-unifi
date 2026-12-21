@@ -31,4 +31,7 @@ Choose the matching application surface and base URL before drafting requests or
 - [Protect API Reference](../../knowledge/app-apis/protect.md)
 - [Access, InnerSpace, Talk, Connect, Drive, Intelligence, Carrier Fabric & Mobility](../../knowledge/app-apis/access-talk-connect-mobility.md)
 - [OpenAPI Tooling](../../scripts/unifi_openapi_tool.py)
+- [WebSockets & Webhooks](../../knowledge/websockets-and-webhooks.md)
+- [Protect WS Listener](../../scripts/unifi_protect_ws.py)
+- [Access Webhook Verifier](../../scripts/unifi_access_webhook_verify.py)
 - [Auth & Security](../../knowledge/auth-and-security.md)

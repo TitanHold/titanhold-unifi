@@ -32,4 +32,6 @@ Fallback toolkit when official `integration/v1` APIs lack an endpoint or when tr
 ## References
 
 - [Legacy API & SSH CLI Reference](../../knowledge/legacy-and-ssh.md)
+- [Read-Only SSH Diagnostics](../../scripts/snippets/ssh_diagnostics.sh)
+- [Troubleshooting & Errors](../../knowledge/troubleshooting-and-errors.md)
 - [Auth & Security](../../knowledge/auth-and-security.md)

@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-unix:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        uses: actions/checkout@v7.0.1
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Run unit tests (offline)
+        run: uv run --offline python -m unittest discover -s tests -v
+      - name: Check POSIX shell script syntax
+        run: |
+          sh -n scripts/snippets/curl.sh
+          sh -n scripts/snippets/ssh_diagnostics.sh
+      - name: Verify no UTF-8 BOM
+        run: |
+          python3 - <<'EOF'
+          from pathlib import Path
+          import sys
+          bads = []
+          for p in Path(".").rglob("*"):
+              if not p.is_file():
+                  continue
+              if any(part in {".git", ".venv", "__pycache__"} for part in p.parts):
+                  continue
+              if p.read_bytes()[:3] == b"\xef\xbb\xbf":
+                  bads.append(str(p))
+          if bads:
+              print("UTF-8 BOM found:", bads, file=sys.stderr)
+              sys.exit(1)
+          print("NO_UTF8_BOM")
+          EOF
+
+  test-windows-ps51:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        uses: actions/checkout@v7.0.1
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v10.4.2
+      - name: Run unit tests (offline)
+        run: uv run --offline python -m unittest discover -s tests -v
+      - name: Parse-check PowerShell 5.1 snippet
+        shell: powershell
+        run: |
+          $errors = $null
+          $tokens = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile("$PWD\scripts\snippets\powershell.ps1", [ref]$tokens, [ref]$errors)
+          if ($errors.Count -gt 0) {
+            $errors | ForEach-Object { Write-Output $_.Message }
+            exit 1
+          }
+          Write-Output 'PS1_PARSE_OK'

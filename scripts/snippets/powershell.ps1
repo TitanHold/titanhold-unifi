@@ -82,3 +82,30 @@ function Get-UniFiAccessDoors {
     $uri = "$($AccessUrl.TrimEnd('/'))/api/v1/developer/doors"
     return Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -TimeoutSec 15
 }
+
+function Get-UniFiInnerSpaceFloorPlans {
+    param([Parameter(Mandatory = $true)][string]$ConsoleId)
+    return Invoke-UniFiCloudConnectorGet -ConsoleId $ConsoleId -App 'innerspace' -SubPath 'floor_plans'
+}
+
+function Invoke-UniFiLegacyGet {
+    param(
+        [Parameter(Mandatory = $true)][string]$SubPath,
+        [string]$ConsoleUrl = $env:UNIFI_CONSOLE_URL,
+        [string]$Site = $(if ($env:UNIFI_LEGACY_SITE) { $env:UNIFI_LEGACY_SITE } else { 'default' }),
+        [string]$Username = $env:UNIFI_LEGACY_USER,
+        [string]$Password = $env:UNIFI_LEGACY_PASS
+    )
+    if (-not $ConsoleUrl -or -not $Username -or -not $Password) {
+        throw 'Set UNIFI_CONSOLE_URL, UNIFI_LEGACY_USER, and UNIFI_LEGACY_PASS.'
+    }
+    $base = $ConsoleUrl.TrimEnd('/')
+    $loginBody = @{ username = $Username; password = $Password } | ConvertTo-Json -Compress
+    $session = $null
+    $loginResp = Invoke-WebRequest -Method Post -Uri "$base/api/auth/login" -ContentType 'application/json' -Body $loginBody -SessionVariable session -UseBasicParsing -TimeoutSec 15
+    $csrf = $loginResp.Headers['X-CSRF-Token']
+    $headers = @{ 'Accept' = 'application/json' }
+    if ($csrf) { $headers['X-CSRF-Token'] = [string]$csrf }
+    $cleanSub = $SubPath.TrimStart('/')
+    return Invoke-RestMethod -Method Get -Uri "$base/proxy/network/api/s/$Site/$cleanSub" -WebSession $session -Headers $headers -TimeoutSec 15
+}

@@ -11,6 +11,7 @@
 
 1. Create `skills/<kebab-case-name>/SKILL.md` with YAML frontmatter containing only `name` (matching the directory name) and a clear third-person `description` stating what the skill covers and when to activate it.
 2. Keep `SKILL.md` concise; link out to `../../knowledge/...` and `../../scripts/...` using relative paths.
+3. Ensure a human-accessible equivalent (script, snippet, or runbook) exists and record it in [knowledge/parity-matrix.md](./knowledge/parity-matrix.md).
 
 ## Adding or Updating Scripts
 
