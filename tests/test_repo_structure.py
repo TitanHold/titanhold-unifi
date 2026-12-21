@@ -95,6 +95,11 @@ class TestRepoStructure(unittest.TestCase):
         pyproj = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
         if pyproj.get("tool", {}).get("uv", {}).get("package") is False:
             self.assertNotIn("scripts", pyproj.get("project", {}))
+        # MIT LICENSE present and declared in pyproject.toml
+        license_file = ROOT / "LICENSE"
+        self.assertTrue(license_file.is_file(), msg="Missing LICENSE file")
+        self.assertIn("MIT License", license_file.read_text(encoding="utf-8"))
+        self.assertEqual(pyproj.get("project", {}).get("license"), "MIT")
 
     def test_posix_shell_snippets_functional(self) -> None:
         import os
