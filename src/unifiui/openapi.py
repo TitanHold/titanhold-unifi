@@ -64,50 +64,119 @@ def load_openapi_spec(path: str | Path, *, max_bytes: int = MAX_SPEC_BYTES) -> d
     return data
 
 
-def _extract_param_names(path_item: dict[str, Any], op: dict[str, Any]) -> tuple[str, ...]:
-    names: list[str] = []
-    seen: set[str] = set()
+def _resolve_local_ref(
+    spec: dict[str, Any],
+    obj: Any,
+    *,
+    _seen: frozenset[str] = frozenset(),
+) -> dict[str, Any] | None:
+    """Resolve local JSON Pointer $ref ('#/...') safely with cycle protection."""
+    if not isinstance(obj, dict):
+        return None
+    ref = obj.get("$ref")
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return obj
+    if ref in _seen:
+        return None
+    node: Any = spec
+    for part in ref[2:].split("/"):
+        token = part.replace("~1", "/").replace("~0", "~")
+        if not isinstance(node, dict) or token not in node:
+            return None
+        node = node[token]
+    if not isinstance(node, dict):
+        return None
+    resolved = _resolve_local_ref(spec, node, _seen=_seen | {ref})
+    if resolved is None:
+        return None
+    # Preserve sibling overrides when present (OpenAPI 3.1).
+    siblings = {k: v for k, v in obj.items() if k != "$ref"}
+    return {**resolved, **siblings} if siblings else resolved
+
+
+def _extract_merged_params(
+    spec: dict[str, Any],
+    path_item: dict[str, Any],
+    op: dict[str, Any],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """Merge path-level and op-level parameters keyed by (name, in), resolving local $ref."""
+    merged: dict[tuple[str, str], dict[str, Any]] = {}
     for source in (path_item.get("parameters"), op.get("parameters")):
         if not isinstance(source, list):
             continue
-        for param in source:
+        for raw_param in source:
+            param = _resolve_local_ref(spec, raw_param)
             if not isinstance(param, dict):
                 continue
             name = param.get("name")
-            if isinstance(name, str) and name and name not in seen:
-                seen.add(name)
-                names.append(name)
+            location = str(param.get("in") or "")
+            if isinstance(name, str) and name:
+                merged[(name, location)] = param
+    return merged
+
+
+def _extract_param_names(spec: dict[str, Any], path_item: dict[str, Any], op: dict[str, Any]) -> tuple[str, ...]:
+    merged = _extract_merged_params(spec, path_item, op)
+    names: list[str] = []
+    seen: set[str] = set()
+    for name, _loc in merged:
+        if name not in seen:
+            seen.add(name)
+            names.append(name)
     return tuple(names)
 
 
-def extract_endpoints(spec: dict[str, Any]) -> dict[tuple[str, str], EndpointRecord]:
-    """Extract all HTTP operations keyed by (METHOD, path)."""
+def _canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _first_summary_line(op: dict[str, Any]) -> str:
+    for field in ("summary", "description"):
+        raw = op.get(field)
+        if raw is None:
+            continue
+        cleaned = str(raw).strip()
+        if cleaned:
+            lines = cleaned.splitlines()
+            if lines:
+                return lines[0].strip()
+    return ""
+
+
+def _iter_operations(spec: dict[str, Any]) -> dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]]:
     paths = spec.get("paths")
     if not isinstance(paths, dict):
         raise UniFiError("OpenAPI document is missing a valid 'paths' object.")
-
-    records: dict[tuple[str, str], EndpointRecord] = {}
-    for route, path_item in paths.items():
-        if not isinstance(route, str) or not isinstance(path_item, dict):
+    ops: dict[tuple[str, str], tuple[dict[str, Any], dict[str, Any]]] = {}
+    for route, raw_path_item in paths.items():
+        if not isinstance(route, str):
+            continue
+        path_item = _resolve_local_ref(spec, raw_path_item)
+        if not isinstance(path_item, dict):
             continue
         for raw_method, op in path_item.items():
             method_l = raw_method.lower()
             if method_l not in _HTTP_METHODS or not isinstance(op, dict):
                 continue
-            method = method_l.upper()
-            tags_raw = op.get("tags")
-            tags = tuple(str(t) for t in tags_raw) if isinstance(tags_raw, list) else ()
-            records[(method, route)] = EndpointRecord(
-                method=method,
-                path=route,
-                operation_id=str(op.get("operationId") or ""),
-                summary=str(op.get("summary") or op.get("description") or "").strip().splitlines()[0]
-                if (op.get("summary") or op.get("description"))
-                else "",
-                tags=tags,
-                parameters=_extract_param_names(path_item, op),
-                deprecated=bool(op.get("deprecated", False)),
-            )
+            ops[(method_l.upper(), route)] = (path_item, op)
+    return ops
+
+
+def extract_endpoints(spec: dict[str, Any]) -> dict[tuple[str, str], EndpointRecord]:
+    """Extract all HTTP operations keyed by (METHOD, path)."""
+    records: dict[tuple[str, str], EndpointRecord] = {}
+    for (method, route), (path_item, op) in _iter_operations(spec).items():
+        tags_raw = op.get("tags")
+        tags = tuple(str(t) for t in tags_raw) if isinstance(tags_raw, list) else ()
+        records[(method, route)] = EndpointRecord(
+            method=method,
+            path=route,
+            operation_id=str(op.get("operationId") or ""),
+            summary=_first_summary_line(op),
+            tags=tags,
+            parameters=_extract_param_names(spec, path_item, op),
+            deprecated=bool(op.get("deprecated", False)),
+        )
     return records
 
 
@@ -140,6 +209,8 @@ def diff_openapi_specs(old_spec: dict[str, Any], new_spec: dict[str, Any]) -> di
     """Compare two OpenAPI JSON specs and summarize added, removed, and changed endpoints."""
     old_map = extract_endpoints(old_spec)
     new_map = extract_endpoints(new_spec)
+    old_ops = _iter_operations(old_spec)
+    new_ops = _iter_operations(new_spec)
 
     old_keys = set(old_map.keys())
     new_keys = set(new_map.keys())
@@ -151,10 +222,35 @@ def diff_openapi_specs(old_spec: dict[str, Any], new_spec: dict[str, Any]) -> di
     for key in sorted(old_keys & new_keys, key=lambda x: (x[1], x[0])):
         prev = old_map[key]
         curr = new_map[key]
+        prev_pi, prev_op = old_ops[key]
+        curr_pi, curr_op = new_ops[key]
         diffs: dict[str, Any] = {}
+
         if prev.parameters != curr.parameters:
             diffs["parameters_added"] = sorted(set(curr.parameters) - set(prev.parameters))
             diffs["parameters_removed"] = sorted(set(prev.parameters) - set(curr.parameters))
+
+        prev_params = _extract_merged_params(old_spec, prev_pi, prev_op)
+        curr_params = _extract_merged_params(new_spec, curr_pi, curr_op)
+        if set(prev_params.keys()) != set(curr_params.keys()):
+            added_locs = sorted(f"{n}:{loc}" for n, loc in set(curr_params.keys()) - set(prev_params.keys()))
+            removed_locs = sorted(f"{n}:{loc}" for n, loc in set(prev_params.keys()) - set(curr_params.keys()))
+            if added_locs or removed_locs:
+                diffs["parameters_locations_changed"] = {"added": added_locs, "removed": removed_locs}
+        req_changes = []
+        for pk in sorted(set(prev_params.keys()) & set(curr_params.keys())):
+            old_req = bool(prev_params[pk].get("required", False))
+            new_req = bool(curr_params[pk].get("required", False))
+            if old_req != new_req:
+                req_changes.append({"name": pk[0], "in": pk[1], "from": old_req, "to": new_req})
+        if req_changes:
+            diffs["parameters_required_changed"] = req_changes
+
+        if _canonical_json(prev_op.get("requestBody")) != _canonical_json(curr_op.get("requestBody")):
+            diffs["request_body_changed"] = True
+        if _canonical_json(prev_op.get("responses")) != _canonical_json(curr_op.get("responses")):
+            diffs["responses_changed"] = True
+
         if prev.deprecated != curr.deprecated:
             diffs["deprecated"] = {"from": prev.deprecated, "to": curr.deprecated}
         if prev.summary != curr.summary:

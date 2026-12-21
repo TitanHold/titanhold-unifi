@@ -204,6 +204,147 @@ class TestProtectWs(unittest.TestCase):
             p_arr = Path(tmp) / "events.json"
             p_arr.write_text(json.dumps([{"type": "smart"}, {"type": "alarm"}]), encoding="utf-8")
             self.assertEqual(len(list(iter_events_from_fixture(p_arr))), 2)
+            # L-02 + V-03: max_events <= 0 yields nothing
+            self.assertEqual(list(iter_events_from_fixture(p_arr, max_events=0)), [])
+            self.assertEqual(list(iter_events_from_fixture(p_arr, max_events=-1)), [])
+
+    def test_ws_crlf_bounds_and_loopback_protocol_suite(self) -> None:
+        import socket
+        import ssl
+        import threading
+        import time
+        from unittest import mock
+        from unifiui.client import UniFiError
+        from unifiui.protect_ws import stream_protect_events
+
+        def _server_frame(payload: bytes, opcode: int = 0x1, *, fin: bool = True) -> bytes:
+            b0 = (0x80 if fin else 0x00) | (opcode & 0x0F)
+            n = len(payload)
+            if n < 126:
+                return bytes([b0, n]) + payload
+            import struct
+
+            return struct.pack("!BBH", b0, 126, n) + payload
+
+        # CRLF injection blocked in api_key and console_url and subpath
+        with self.assertRaises(InvalidTargetError):
+            list(stream_protect_events("https://127.0.0.1:9", "good\r\nX-Evil: 1", insecure=True))
+        with self.assertRaises(InvalidTargetError):
+            build_protect_ws_url("https://127.0.0.1:9", subpath="/a\r\nb")
+        # duration_seconds <= 0 and max_events <= 0 return before opening a socket
+        with mock.patch("socket.create_connection", side_effect=AssertionError("must not connect")):
+            self.assertEqual(list(stream_protect_events("https://127.0.0.1:9", "k", duration_seconds=0)), [])
+            self.assertEqual(list(stream_protect_events("https://127.0.0.1:9", "k", duration_seconds=-5)), [])
+            self.assertEqual(list(stream_protect_events("https://127.0.0.1:9", "k", max_events=0)), [])
+            self.assertEqual(list(stream_protect_events("https://127.0.0.1:9", "k", max_events=-1)), [])
+
+        # Loopback fake-TLS wrapper so we exercise the full stream_protect_events handshake & frame parser offline
+        def _run_case(server_fn, **kwargs):
+            srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv_sock.bind(("127.0.0.1", 0))
+            srv_sock.listen(1)
+            port = srv_sock.getsockname()[1]
+            err_holder: list[Exception] = []
+
+            def _worker() -> None:
+                try:
+                    conn, _ = srv_sock.accept()
+                    with conn:
+                        conn.settimeout(3.0)
+                        req_data = b""
+                        while b"\r\n\r\n" not in req_data:
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                return
+                            req_data += chunk
+                        hdrs = {}
+                        for line in req_data.decode("iso-8859-1").split("\r\n")[1:]:
+                            if ":" in line:
+                                k, v = line.split(":", 1)
+                                hdrs[k.strip().lower()] = v.strip()
+                        accept = compute_ws_accept(hdrs["sec-websocket-key"])
+                        server_fn(conn, accept)
+                except Exception as exc:  # noqa: BLE001
+                    err_holder.append(exc)
+                finally:
+                    srv_sock.close()
+
+            th = threading.Thread(target=_worker, daemon=True)
+            th.start()
+
+            class _PassthroughCtx:
+                def wrap_socket(self, sock, server_hostname=None):  # noqa: ANN001, ARG002
+                    return sock
+
+            try:
+                with mock.patch.object(ssl, "create_default_context", return_value=_PassthroughCtx()):
+                    return list(
+                        stream_protect_events(
+                            f"https://127.0.0.1:{port}",
+                            "ws-secret-key",
+                            **kwargs,
+                        )
+                    )
+            finally:
+                th.join(timeout=3.0)
+
+        # 1. Reject fake 400 containing " 101 "
+        with self.assertRaises(UniFiError):
+            _run_case(
+                lambda c, a: c.sendall(
+                    f"HTTP/1.1 400 Error 101 bad\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {a}\r\n\r\n".encode()
+                )
+            )
+        # 2. Reject missing Upgrade header
+        with self.assertRaises(UniFiError):
+            _run_case(
+                lambda c, a: c.sendall(
+                    f"HTTP/1.1 101 Switching\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {a}\r\n\r\n".encode()
+                )
+            )
+        # 3. Reject duplicate Sec-WebSocket-Accept header (V-03)
+        with self.assertRaises(UniFiError):
+            _run_case(
+                lambda c, a: c.sendall(
+                    f"HTTP/1.1 101 Switching\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {a}\r\nSec-WebSocket-Accept: {a}\r\n\r\n".encode()
+                )
+            )
+
+        # 4. Fragmented binary (0x2+0x0) + Ping + split-chunk text frame across timeout
+        def _frag_and_split(conn: socket.socket, accept: str) -> None:
+            resp = (
+                f"HTTP/1.1 101\r\n"
+                f"Upgrade: websocket\r\n"
+                f"Connection: Upgrade\r\n"
+                f"Sec-WebSocket-Accept: {accept}\r\n\r\n"
+            ).encode()
+            conn.sendall(resp)
+            # Binary fragment 1 + Ping + Binary continuation (MUST NOT yield text)
+            conn.sendall(_server_frame(b"\xff\xfe", opcode=0x2, fin=False))
+            conn.sendall(_server_frame(b"hi", opcode=0x9, fin=True))
+            conn.sendall(_server_frame(b"\xfd", opcode=0x0, fin=True))
+            # Split text frame across pause longer than short timeout
+            txt = _server_frame(b'{"ev":"ok"}', opcode=0x1, fin=True)
+            conn.sendall(txt[:4])
+            time.sleep(0.15)
+            conn.sendall(txt[4:])
+            conn.sendall(_server_frame(b"\x03\xe8", opcode=0x8, fin=True))
+
+        events = _run_case(_frag_and_split, duration_seconds=2.0, timeout_seconds=0.06)
+        self.assertEqual(events, ['{"ev":"ok"}'])
+
+        # 5. Quiet stream respects duration_seconds instead of blocking for timeout_seconds
+        def _quiet(conn: socket.socket, accept: str) -> None:
+            conn.sendall(
+                f"HTTP/1.1 101\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
+            )
+            time.sleep(0.6)
+
+        t0 = time.monotonic()
+        quiet_events = _run_case(_quiet, duration_seconds=0.2, timeout_seconds=30.0)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(quiet_events, [])
+        self.assertLess(elapsed, 1.0)
 
 
 class TestNewParityScripts(unittest.TestCase):

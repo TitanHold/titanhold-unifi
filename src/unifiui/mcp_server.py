@@ -41,7 +41,7 @@ from .client import (
     validate_proxy_subpath,
 )
 from .config import UniFiConfig, load_config, load_dotenv
-from .openapi import extract_endpoints, load_openapi_spec, search_openapi_spec
+from .openapi import _resolve_local_ref, extract_endpoints, load_openapi_spec, search_openapi_spec
 
 SERVER_NAME = "unifi-ui-mcp"
 SERVER_VERSION = "0.1.0"
@@ -139,6 +139,21 @@ def _is_valid_jsonrpc_id(value: Any) -> bool:
     if isinstance(value, float):
         return math.isfinite(value)
     return False
+
+
+def _redact_value(obj: Any, secrets: tuple[str, ...]) -> Any:
+    if not secrets:
+        return obj
+    if isinstance(obj, str):
+        return redact_secret(obj, secrets)
+    if isinstance(obj, list):
+        return [_redact_value(item, secrets) for item in obj]
+    if isinstance(obj, dict):
+        return {
+            (redact_secret(k, secrets) if isinstance(k, str) else k): _redact_value(v, secrets)
+            for k, v in obj.items()
+        }
+    return obj
 
 
 def _configure_utf8_stream(stream: TextIO) -> None:
@@ -319,6 +334,16 @@ class UniFiMCPServer:
             return f"Unexpected argument(s): {', '.join(unknown)}. Credentials must never be passed as tool arguments."
         return None
 
+    def search(self, args: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+        """Public redacted search entrypoint shared by MCP unifi_search and CLI unifi_search.py."""
+        payload, is_err = self._run_search(args)
+        return _redact_value(payload, self._all_secrets()), is_err
+
+    def execute(self, args: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
+        """Public redacted execute entrypoint shared by MCP unifi_execute and CLI unifi_request.py."""
+        payload, is_err = self._run_execute(args)
+        return _redact_value(payload, self._all_secrets()), is_err
+
     def _run_search(self, args: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
         bad = self._reject_unknown_args(
             args, frozenset({"query", "scope", "app", "method", "path", "detail", "limit"})
@@ -388,7 +413,8 @@ class UniFiMCPServer:
                     item = rec.to_dict()
                     item["spec"] = spec_file.name
                     if detail:
-                        raw_op = spec.get("paths", {}).get(rec.path, {}).get(rec.method.lower())
+                        raw_pi = _resolve_local_ref(spec, spec.get("paths", {}).get(rec.path)) or {}
+                        raw_op = raw_pi.get(rec.method.lower())
                         raw_json = json.dumps(raw_op, indent=2, ensure_ascii=False)
                         if len(raw_json) > MAX_DETAIL_CHARS:
                             item["operation_detail_truncated"] = True
