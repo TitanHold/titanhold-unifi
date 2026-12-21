@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import http.client
 import json
 from pathlib import Path
 import ssl
@@ -172,17 +173,35 @@ def validate_spec_url(url: str, *, allowed_hosts: Sequence[str] | None = None) -
     parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme != "https":
         raise InvalidTargetError(f"Refusing non-HTTPS spec URL scheme '{parsed.scheme or 'missing'}'.")
-    host = (parsed.hostname or "").lower()
+    host = (parsed.hostname or "").rstrip(".").lower()
     if not host:
         raise InvalidTargetError("Spec URL is missing a hostname.")
     if parsed.username or parsed.password:
         raise InvalidTargetError("Spec URL must not embed credentials.")
-    allow = {h.strip().lower() for h in (allowed_hosts or DEFAULT_ALLOWED_SPEC_HOSTS) if h.strip()}
+    allow = {h.strip().rstrip(".").lower() for h in (allowed_hosts or DEFAULT_ALLOWED_SPEC_HOSTS) if h.strip()}
     if host not in allow:
         raise InvalidTargetError(
             f"Refusing spec host '{host}': allowed hosts are {sorted(allow)} (pass --allow-host to override)."
         )
     return cleaned
+
+
+class _ValidatedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Re-validate every redirect hop against HTTPS and the host allowlist."""
+
+    def __init__(self, allowed_hosts: Sequence[str] | None) -> None:
+        super().__init__()
+        self._allowed_hosts = allowed_hosts
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = urllib.parse.urljoin(req.full_url, newurl)
+        try:
+            validate_spec_url(resolved, allowed_hosts=self._allowed_hosts)
+        except InvalidTargetError:
+            if fp is not None:
+                fp.close()
+            raise
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 def fetch_openapi_spec(
@@ -191,6 +210,7 @@ def fetch_openapi_spec(
     allowed_hosts: Sequence[str] | None = None,
     timeout_seconds: float = 25.0,
     max_bytes: int = MAX_SPEC_BYTES,
+    use_env_proxies: bool = False,
 ) -> dict[str, Any]:
     """Download and validate an OpenAPI JSON spec over HTTPS (never sends API keys)."""
     safe_url = validate_spec_url(url, allowed_hosts=allowed_hosts)
@@ -200,15 +220,29 @@ def fetch_openapi_spec(
         headers={"Accept": "application/json", "User-Agent": "unifiuiapiai/0.1.0"},
     )
     ctx = ssl.create_default_context()
+    handlers: list[urllib.request.BaseHandler] = []
+    if not use_env_proxies:
+        handlers.append(urllib.request.ProxyHandler({}))
+    handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    handlers.append(_ValidatedRedirectHandler(allowed_hosts))
+    opener = urllib.request.build_opener(*handlers)
+
     try:
-        with urllib.request.urlopen(req, timeout=max(1.0, float(timeout_seconds)), context=ctx) as resp:
-            raw = resp.read(max_bytes + 1)
-            if len(raw) > max_bytes:
-                raise UniFiError(f"OpenAPI spec exceeded maximum size limit ({max_bytes} bytes).")
-    except urllib.error.HTTPError as exc:
-        raise UniFiError(f"Failed fetching OpenAPI spec: HTTP {exc.code}.") from exc
-    except urllib.error.URLError as exc:
-        raise UniFiError(f"Network error fetching OpenAPI spec: {exc.reason}") from exc
+        try:
+            with opener.open(req, timeout=max(1.0, float(timeout_seconds))) as resp:
+                raw = resp.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise UniFiError(f"OpenAPI spec exceeded maximum size limit ({max_bytes} bytes).")
+        except urllib.error.HTTPError as exc:
+            try:
+                raise UniFiError(f"Failed fetching OpenAPI spec: HTTP {exc.code}.") from exc
+            finally:
+                exc.close()
+    except InvalidTargetError:
+        raise
+    except (urllib.error.URLError, http.client.HTTPException, ssl.SSLError, TimeoutError, OSError) as exc:
+        reason = getattr(exc, "reason", exc)
+        raise UniFiError(f"Network error fetching OpenAPI spec: {reason}") from exc
 
     try:
         parsed = json.loads(raw.decode("utf-8"))

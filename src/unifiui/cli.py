@@ -603,7 +603,11 @@ def run_mcp_server(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Run the 2-tool (unifi_search + unifi_execute) UniFi MCP stdio server."
     )
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument(
+        "--env-file",
+        default=None,
+        help="Optional explicit path to a .env file (not auto-loaded from CWD for safety).",
+    )
     parser.add_argument("--openapi-dir", help="Directory containing cached OpenAPI JSON specs.")
     parser.add_argument("--knowledge-dir", help="Directory containing Markdown knowledge docs.")
     args = parser.parse_args(argv)

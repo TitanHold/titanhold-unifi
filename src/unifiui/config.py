@@ -6,21 +6,87 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 from typing import Mapping
+import urllib.parse
+
+from .client import DEFAULT_CLOUD_HOSTS, InvalidTargetError, validate_https_url
+
+ALLOWED_DOTENV_KEYS = frozenset(
+    {
+        "UNIFI_API_KEY",
+        "UNIFI_API_BASE_URL",
+        "UNIFI_API_CHANNEL",
+        "UNIFI_CONSOLE_ID",
+        "UNIFI_CONSOLE_URL",
+        "UNIFI_LOCAL_API_KEY",
+        "UNIFI_CA_BUNDLE",
+        "UNIFI_ACCESS_URL",
+        "UNIFI_ACCESS_TOKEN",
+        "UNIFI_LEGACY_USER",
+        "UNIFI_LEGACY_PASS",
+        "UNIFI_LEGACY_SITE",
+        "UNIFI_ACCESS_WEBHOOK_SECRET",
+        "UNIFI_OPENAPI_DIR",
+        "UNIFI_KNOWLEDGE_DIR",
+    }
+)
+_TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
 
 
-def load_dotenv(path: str | Path = ".env", *, override: bool = False) -> dict[str, str]:
-    """Load simple KEY=VALUE lines from a .env file into os.environ.
+def _parse_dotenv_value(raw_val: str) -> str:
+    """Parse a single .env value, stripping matching quotes and inline # comments."""
+    val = raw_val.strip()
+    if not val:
+        return ""
+    if val[0] in ("'", '"'):
+        quote = val[0]
+        out: list[str] = []
+        i = 1
+        closed = False
+        while i < len(val):
+            ch = val[i]
+            if quote == '"' and ch == "\\" and i + 1 < len(val):
+                nxt = val[i + 1]
+                if nxt in ('"', "\\"):
+                    out.append(nxt)
+                    i += 2
+                    continue
+            if ch == quote:
+                closed = True
+                i += 1
+                break
+            out.append(ch)
+            i += 1
+        if closed:
+            trailing = val[i:].strip()
+            if not trailing or trailing.startswith("#"):
+                return "".join(out)
+        # Malformed quote: fall back to literal value without silently dropping chars.
+        return val
+    for i, ch in enumerate(val):
+        if ch == "#" and (i == 0 or val[i - 1].isspace()):
+            return val[:i].rstrip()
+    return val
 
-    Skips comments and blank lines, strips matching surrounding quotes, and
-    never executes shell syntax. Returns the parsed key/value dict without
-    logging values.
+
+def load_dotenv(
+    path: str | Path = ".env",
+    *,
+    override: bool = False,
+    mutate_environ: bool = False,
+) -> dict[str, str]:
+    """Load allowlisted UNIFI_* KEY=VALUE lines from a .env file.
+
+    By default returns the parsed dict without mutating os.environ. Security
+    policy flags (UNIFI_MCP_ALLOW_WRITES, UNIFI_ALLOW_INSECURE_LOCAL, etc.) and
+    non-UNIFI_* variables (HTTPS_PROXY, SSL_CERT_FILE, PATH, ...) are strictly
+    ignored.
     """
     env_path = Path(path)
     if not env_path.is_file():
         return {}
 
     parsed: dict[str, str] = {}
-    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+    for raw_line in env_path.read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -28,15 +94,18 @@ def load_dotenv(path: str | Path = ".env", *, override: bool = False) -> dict[st
             line = line[len("export ") :].strip()
         if "=" not in line:
             continue
-        key, value = line.split("=", 1)
+        key, raw_value = line.split("=", 1)
         key = key.strip()
-        if not key or not all(ch.isalnum() or ch == "_" for ch in key):
+        if (
+            not key
+            or not key.isascii()
+            or not all(ch.isalnum() or ch == "_" for ch in key)
+            or key not in ALLOWED_DOTENV_KEYS
+        ):
             continue
-        value = value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
+        value = _parse_dotenv_value(raw_value)
         parsed[key] = value
-        if override or key not in os.environ:
+        if mutate_environ and (override or key not in os.environ):
             os.environ[key] = value
     return parsed
 
@@ -81,6 +150,7 @@ class UniFiConfig:
                 "legacy_user_set": bool(self.legacy_user),
                 "legacy_pass_set": bool(self.legacy_pass),
                 "legacy_site": self.legacy_site,
+                "note": "Shell snippets only (export UNIFI_LEGACY_* in shell env for curl.sh / powershell.ps1).",
             },
         }
 
@@ -89,27 +159,50 @@ def load_config(
     env_file: str | Path | None = ".env",
     *,
     environ: Mapping[str, str] | None = None,
+    allow_custom_cloud_host: bool = False,
 ) -> UniFiConfig:
-    """Load UniFiConfig from an optional .env file and process environment."""
+    """Load UniFiConfig from an optional .env file and process environment without mutating os.environ."""
+    base_env = os.environ if environ is None else environ
+    merged: dict[str, str] = {}
     if env_file is not None and environ is None:
-        load_dotenv(env_file, override=False)
-    env = os.environ if environ is None else environ
+        merged.update(load_dotenv(env_file, mutate_environ=False))
+    merged.update(base_env)
 
-    channel = (env.get("UNIFI_API_CHANNEL") or "v1").strip().lower()
-    if channel not in ("v1", "ea"):
+    raw_channel = (merged.get("UNIFI_API_CHANNEL") or "").strip().lower()
+    if not raw_channel:
         channel = "v1"
+    elif raw_channel in ("v1", "ea"):
+        channel = raw_channel
+    else:
+        raise InvalidTargetError(
+            f"Invalid UNIFI_API_CHANNEL '{raw_channel}'; expected 'v1' or 'ea'."
+        )
+
+    raw_base_url = (merged.get("UNIFI_API_BASE_URL") or "https://api.ui.com").strip().rstrip("/")
+    api_base_url = validate_https_url(raw_base_url, allow_http=False)
+    allow_custom = allow_custom_cloud_host or (
+        (base_env.get("UNIFI_ALLOW_CUSTOM_CLOUD_HOST") or "").strip().lower() in _TRUTHY_ENV
+    )
+    if not allow_custom:
+        host = (urllib.parse.urlparse(api_base_url).hostname or "").rstrip(".").lower()
+        if host not in DEFAULT_CLOUD_HOSTS:
+            raise InvalidTargetError(
+                f"Refusing non-default UNIFI_API_BASE_URL host '{host}'; "
+                f"expected one of {sorted(DEFAULT_CLOUD_HOSTS)} "
+                "(set UNIFI_ALLOW_CUSTOM_CLOUD_HOST=1 in process env to override)."
+            )
 
     return UniFiConfig(
-        api_key=(env.get("UNIFI_API_KEY") or "").strip(),
-        api_base_url=(env.get("UNIFI_API_BASE_URL") or "https://api.ui.com").strip().rstrip("/"),
+        api_key=(merged.get("UNIFI_API_KEY") or "").strip(),
+        api_base_url=api_base_url,
         api_channel=channel,
-        console_id=(env.get("UNIFI_CONSOLE_ID") or "").strip(),
-        console_url=(env.get("UNIFI_CONSOLE_URL") or "").strip().rstrip("/"),
-        local_api_key=(env.get("UNIFI_LOCAL_API_KEY") or "").strip(),
-        ca_bundle=(env.get("UNIFI_CA_BUNDLE") or "").strip(),
-        access_url=(env.get("UNIFI_ACCESS_URL") or "").strip().rstrip("/"),
-        access_token=(env.get("UNIFI_ACCESS_TOKEN") or "").strip(),
-        legacy_user=(env.get("UNIFI_LEGACY_USER") or "").strip(),
-        legacy_pass=(env.get("UNIFI_LEGACY_PASS") or "").strip(),
-        legacy_site=(env.get("UNIFI_LEGACY_SITE") or "default").strip() or "default",
+        console_id=(merged.get("UNIFI_CONSOLE_ID") or "").strip(),
+        console_url=(merged.get("UNIFI_CONSOLE_URL") or "").strip().rstrip("/"),
+        local_api_key=(merged.get("UNIFI_LOCAL_API_KEY") or "").strip(),
+        ca_bundle=(merged.get("UNIFI_CA_BUNDLE") or "").strip(),
+        access_url=(merged.get("UNIFI_ACCESS_URL") or "").strip().rstrip("/"),
+        access_token=(merged.get("UNIFI_ACCESS_TOKEN") or "").strip(),
+        legacy_user=(merged.get("UNIFI_LEGACY_USER") or "").strip(),
+        legacy_pass=(merged.get("UNIFI_LEGACY_PASS") or "").strip(),
+        legacy_site=(merged.get("UNIFI_LEGACY_SITE") or "default").strip() or "default",
     )
