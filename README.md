@@ -36,6 +36,7 @@ unifiuiapiai/
 │   ├── mcp-architecture-design.md # 2-tool (search + execute) MCP blueprint
 │   ├── parity-matrix.md         # AI tool / skill <-> human equivalent matrix
 │   ├── troubleshooting-and-errors.md # HTTP status, TLS, CSRF, L3 & SSH playbook
+│   ├── testing-without-hardware.md   # Real-TLS Mock Lab & UniFi OS Server verification guide
 │   └── websockets-and-webhooks.md    # Protect WS, Access HMAC webhooks, Network WS notes
 ├── src/unifiui/               # Zero-dependency Python 3.11+ core client, OpenAPI, audit, WS & MCP
 ├── scripts/                   # Ready-to-run automation scripts & shell snippets
@@ -51,6 +52,7 @@ unifiuiapiai/
 │   ├── unifi_openapi_tool.py  # Search, diff, and fetch OpenAPI JSON specs
 │   ├── unifi_protect_ws.py    # Local Protect WS /subscribe/events listener
 │   ├── unifi_access_webhook_verify.py # Constant-time HMAC-SHA256 webhook verifier
+│   ├── unifi_mock_server.py   # Local real-TLS/WSS Mock UniFi Lab (127.0.0.1)
 │   ├── unifi_mcp_server.py    # 2-tool (unifi_search + unifi_execute) stdio MCP server
 │   └── snippets/
 │       ├── powershell.ps1     # Windows PowerShell 5.1+ snippets
