@@ -185,9 +185,40 @@ class TestClient(unittest.TestCase):
     def test_tls_and_https_guards(self) -> None:
         with self.assertRaises(InvalidTargetError):
             validate_https_url("http://api.ui.com")
-        with self.assertRaises(InvalidTargetError):
-            UniFiClient(api_key="k", base_url="https://api.ui.com", insecure=True, transport=FakeTransport([]))
+        for cloud_url in (
+            "https://api.ui.com",
+            "https://api.ui.com.",
+            "https://unifi.ui.com.",
+            "https://ui.com",
+            "https://ui.com.",
+        ):
+            with self.assertRaises(InvalidTargetError, msg=f"Allowed insecure for {cloud_url}"):
+                UniFiClient(api_key="k", base_url=cloud_url, insecure=True, transport=FakeTransport([]))
         self.assertEqual(validate_https_url("https://api.ui.com/"), "https://api.ui.com")
+
+    def test_percent_encoded_and_del_path_traversal_blocked(self) -> None:
+        from unifiui.client import validate_api_path
+
+        for bad in (
+            "%2e%2e/legacy",
+            "..%2flegacy",
+            "%2e/info",
+            "a%2fb",
+            "a%5cb",
+            "info%00",
+            "info%7f",
+            "info\x7f",
+            "%252e%252e/legacy",
+            "//double/slash",
+        ):
+            with self.assertRaises(InvalidTargetError, msg=f"Failed to reject {bad!r}"):
+                validate_proxy_subpath(bad)
+        # Direct UniFiClient.request validates path too
+        client = UniFiClient(api_key="k", transport=FakeTransport([]))
+        for bad in ("/v1/%2e%2e/legacy", "//evil", "/v1/a%2fb", "/v1/x\x7f"):
+            with self.assertRaises(InvalidTargetError, msg=f"Client.request allowed {bad!r}"):
+                client.request("GET", bad)
+        self.assertEqual(validate_api_path("/v1/sites"), "/v1/sites")
 
     def test_parse_retry_after_and_redact(self) -> None:
         self.assertEqual(parse_retry_after("5"), 5.0)

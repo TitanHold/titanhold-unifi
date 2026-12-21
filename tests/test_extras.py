@@ -80,6 +80,33 @@ class TestWebhookVerifier(unittest.TestCase):
         self.assertFalse(verify_access_webhook_signature(raw, "", secret).valid)
         self.assertFalse(verify_access_webhook_signature(raw, plain_sig, "").valid)
 
+    def test_webhook_hardening_and_rotation(self) -> None:
+        secret = "whsec-hardening"
+        raw = b'{"event":"door.unlock"}'
+        ts = 1_700_000_000
+        good_v1 = hmac.new(secret.encode(), f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+        old_v1 = "0" * 64
+
+        # Non-ASCII hex, superscript/Arabic digits must return False, never crash
+        self.assertFalse(verify_access_webhook_signature(raw, "sha256=é", secret).valid)
+        self.assertFalse(verify_access_webhook_signature(raw, f"t=²,v1={'a'*64}", secret, now=ts).valid)
+        self.assertFalse(verify_access_webhook_signature(raw, f"t=١٧٠٠٠٠٠٠٠٠,v1={'a'*64}", secret, now=ts).valid)
+        self.assertFalse(verify_access_webhook_signature(raw, f"t={ts},v1=é" + "a" * 63, secret, now=ts).valid)
+        # Substring false-match rejected
+        self.assertFalse(verify_access_webhook_signature(raw, f"digest={ts},prv1={good_v1}", secret, now=ts).valid)
+        # Duplicate t= rejected
+        self.assertFalse(verify_access_webhook_signature(raw, f"t={ts},t={ts},v1={good_v1}", secret, now=ts).valid)
+        # Multiple v1= supports secret rotation
+        self.assertTrue(verify_access_webhook_signature(raw, f"t={ts},v1={old_v1},v1={good_v1}", secret, now=ts).valid)
+        # tolerance_seconds=0 enforces strict 0s window; negative raises ValueError; NaN now raises ValueError
+        self.assertFalse(verify_access_webhook_signature(raw, f"t={ts},v1={good_v1}", secret, tolerance_seconds=0, now=ts + 1).valid)
+        self.assertTrue(verify_access_webhook_signature(raw, f"t={ts},v1={good_v1}", secret, tolerance_seconds=0, now=ts).valid)
+        self.assertTrue(verify_access_webhook_signature(raw, f"t={ts},v1={good_v1}", secret, tolerance_seconds=None, now=ts + 99999).valid)
+        with self.assertRaises(ValueError):
+            verify_access_webhook_signature(raw, f"t={ts},v1={good_v1}", secret, tolerance_seconds=-1, now=ts)
+        with self.assertRaises(ValueError):
+            verify_access_webhook_signature(raw, f"t={ts},v1={good_v1}", secret, now=float("nan"))
+
 
 class TestProtectWs(unittest.TestCase):
     def test_url_and_rfc6455_vectors(self) -> None:
@@ -91,6 +118,12 @@ class TestProtectWs(unittest.TestCase):
             build_protect_ws_url("http://192.0.2.10")
         # Standard RFC 6455 Section 1.3 test vector
         self.assertEqual(compute_ws_accept("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        # H-02: refuse insecure=True for trailing dot and apex ui.com
+        from unifiui.protect_ws import stream_protect_events
+
+        for cloud_url in ("https://api.ui.com.", "https://unifi.ui.com.", "https://ui.com", "https://ui.com."):
+            with self.assertRaises(InvalidTargetError):
+                list(stream_protect_events(cloud_url, "k", insecure=True))
 
     def test_frame_roundtrip_short_and_extended(self) -> None:
         for payload in (b"hello", b"x" * 200):

@@ -14,7 +14,11 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import hmac
+import math
+import re
 import time
+
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 
 @dataclass(frozen=True)
@@ -42,57 +46,100 @@ def verify_access_webhook_signature(
     signature_header: str,
     secret: str,
     *,
-    tolerance_seconds: int = 300,
+    tolerance_seconds: int | None = 300,
     now: float | None = None,
 ) -> WebhookVerificationResult:
-    """Verify an HMAC-SHA256 webhook signature over exact raw request bytes."""
+    """Verify an HMAC-SHA256 webhook signature over exact raw request bytes.
+
+    tolerance_seconds=0 enforces a strict 0-second replay window; pass
+    tolerance_seconds=None to explicitly disable replay timestamp checking.
+    """
+    if tolerance_seconds is not None:
+        if (
+            isinstance(tolerance_seconds, bool)
+            or not isinstance(tolerance_seconds, int)
+            or tolerance_seconds < 0
+        ):
+            raise ValueError("tolerance_seconds must be a non-negative int or None.")
+    if now is not None and (isinstance(now, bool) or not isinstance(now, (int, float)) or not math.isfinite(now)):
+        raise ValueError("now must be a finite number or None.")
+
     if not secret:
         return WebhookVerificationResult(False, "none", "Webhook secret must not be empty.")
     header = (signature_header or "").strip()
     if not header:
         return WebhookVerificationResult(False, "none", "Signature header is empty.")
 
-    # Format 1: timestamped "t=<unix>,v1=<hex>"
-    if "t=" in header and "v1=" in header:
-        parsed: dict[str, str] = {}
-        for part in header.split(","):
-            if "=" not in part:
-                continue
-            k, v = part.split("=", 1)
-            parsed[k.strip()] = v.strip()
-        ts_raw = parsed.get("t", "")
-        sig_hex = parsed.get("v1", "").lower()
-        if not ts_raw.isdigit() or not sig_hex:
-            return WebhookVerificationResult(False, "timestamped_v1", "Malformed t=/v1= signature header.")
-        ts_val = int(ts_raw)
-        if tolerance_seconds > 0:
-            ref = time.time() if now is None else now
-            if abs(ref - ts_val) > tolerance_seconds:
-                return WebhookVerificationResult(
-                    False,
-                    "timestamped_v1",
-                    f"Timestamp outside replay tolerance window ({tolerance_seconds}s).",
-                    timestamp=ts_val,
-                )
-        expected = _hmac_hex(secret, ts_raw.encode("ascii") + b"." + raw_body)
-        if hmac.compare_digest(sig_hex, expected):
-            return WebhookVerificationResult(True, "timestamped_v1", "Signature matched.", timestamp=ts_val)
-        return WebhookVerificationResult(False, "timestamped_v1", "Signature mismatch.", timestamp=ts_val)
-
-    # Format 2: "sha256=<hex>"
-    if header.lower().startswith("sha256="):
+    # Format 2: "sha256=<hex>" (single value, no commas)
+    if header.lower().startswith("sha256=") and "," not in header:
         sig_hex = header.split("=", 1)[1].strip().lower()
-        expected = _hmac_hex(secret, raw_body)
-        if hmac.compare_digest(sig_hex, expected):
+        if not _HEX64_RE.match(sig_hex):
+            return WebhookVerificationResult(False, "sha256_prefix", "Malformed sha256= hex digest.")
+        expected = _hmac_hex(secret, raw_body).encode("ascii")
+        if hmac.compare_digest(sig_hex.encode("ascii"), expected):
             return WebhookVerificationResult(True, "sha256_prefix", "Signature matched.")
         return WebhookVerificationResult(False, "sha256_prefix", "Signature mismatch.")
 
-    # Format 3: bare hex digest
-    sig_hex = header.lower()
-    if len(sig_hex) == 64 and all(ch in "0123456789abcdef" for ch in sig_hex):
-        expected = _hmac_hex(secret, raw_body)
-        if hmac.compare_digest(sig_hex, expected):
-            return WebhookVerificationResult(True, "raw_hex", "Signature matched.")
-        return WebhookVerificationResult(False, "raw_hex", "Signature mismatch.")
+    # Format 3: bare 64-char ASCII hex digest
+    if "," not in header and "=" not in header:
+        sig_hex = header.lower()
+        if _HEX64_RE.match(sig_hex):
+            expected = _hmac_hex(secret, raw_body).encode("ascii")
+            if hmac.compare_digest(sig_hex.encode("ascii"), expected):
+                return WebhookVerificationResult(True, "raw_hex", "Signature matched.")
+            return WebhookVerificationResult(False, "raw_hex", "Signature mismatch.")
+        return WebhookVerificationResult(False, "unknown", "Unrecognized signature header format.")
 
-    return WebhookVerificationResult(False, "unknown", "Unrecognized signature header format.")
+    # Format 1: timestamped "t=<unix>,v1=<hex>[,v1=<hex>...]"
+    t_values: list[str] = []
+    v1_values: list[str] = []
+    has_kv_format = False
+    malformed = False
+    for raw_part in header.split(","):
+        part = raw_part.strip()
+        if not part or "=" not in part:
+            malformed = True
+            continue
+        k, v = part.split("=", 1)
+        key = k.strip()
+        val = v.strip()
+        if key == "t":
+            has_kv_format = True
+            t_values.append(val)
+        elif key == "v1":
+            has_kv_format = True
+            v1_values.append(val.lower())
+
+    if not has_kv_format:
+        return WebhookVerificationResult(False, "unknown", "Unrecognized signature header format.")
+    if malformed or len(t_values) != 1 or not v1_values:
+        return WebhookVerificationResult(False, "timestamped_v1", "Malformed t=/v1= signature header.")
+
+    ts_raw = t_values[0]
+    if not ts_raw or not ts_raw.isascii() or not ts_raw.isdigit():
+        return WebhookVerificationResult(False, "timestamped_v1", "Malformed t= timestamp value.")
+    ts_val = int(ts_raw)
+    if tolerance_seconds is not None:
+        ref = time.time() if now is None else float(now)
+        if not math.isfinite(ref):
+            raise ValueError("now must be a finite number.")
+        if abs(ref - ts_val) > tolerance_seconds:
+            return WebhookVerificationResult(
+                False,
+                "timestamped_v1",
+                f"Timestamp outside replay tolerance window ({tolerance_seconds}s).",
+                timestamp=ts_val,
+            )
+
+    valid_candidates = [cand for cand in v1_values if _HEX64_RE.match(cand)]
+    if not valid_candidates:
+        return WebhookVerificationResult(False, "timestamped_v1", "Malformed v1= hex digest.", timestamp=ts_val)
+
+    expected = _hmac_hex(secret, ts_raw.encode("ascii") + b"." + raw_body).encode("ascii")
+    matched = False
+    for cand in valid_candidates:
+        if hmac.compare_digest(cand.encode("ascii"), expected):
+            matched = True
+    if matched:
+        return WebhookVerificationResult(True, "timestamped_v1", "Signature matched.", timestamp=ts_val)
+    return WebhookVerificationResult(False, "timestamped_v1", "Signature mismatch.", timestamp=ts_val)

@@ -35,6 +35,7 @@ from .client import (
     UniFiError,
     is_read_only_request,
     redact_secret,
+    validate_api_path,
     validate_identifier,
     validate_proxy_subpath,
 )
@@ -82,18 +83,7 @@ def _default_repo_root() -> Path:
 
 def _resolve_relative_path(raw: str, *, allow_prefix: tuple[str, ...] = ()) -> str:
     """Validate an API path for site_manager or access_local without traversal or smuggling."""
-    if not isinstance(raw, str):
-        raise InvalidTargetError("path must be a string.")
-    cleaned = raw.strip()
-    if not cleaned:
-        raise InvalidTargetError("path must not be empty.")
-    if "\\" in cleaned or "?" in cleaned or "#" in cleaned or any(ord(ch) < 32 for ch in cleaned):
-        raise InvalidTargetError("path contains disallowed characters (no \\, ?, #, or control chars).")
-    norm = cleaned if cleaned.startswith("/") else f"/{cleaned}"
-    segments = norm.lstrip("/").split("/")
-    for seg in segments:
-        if not seg or seg in (".", ".."):
-            raise InvalidTargetError("path must not contain empty, '.', or '..' segments.")
+    norm = validate_api_path(raw)
     if allow_prefix and not any(norm.startswith(p) for p in allow_prefix):
         raise InvalidTargetError(f"path must start with one of {list(allow_prefix)}.")
     return norm
@@ -608,7 +598,9 @@ class UniFiMCPServer:
                     "error": "UNIFI_ACCESS_URL and UNIFI_ACCESS_TOKEN must be configured on the MCP server.",
                 }, True
             rel_sub = validate_proxy_subpath(raw_path)
-            if rel_sub.startswith("api/v1/developer/"):
+            if rel_sub == "api/v1/developer":
+                full_path = "/api/v1/developer"
+            elif rel_sub.startswith("api/v1/developer/"):
                 full_path = f"/{rel_sub}"
             else:
                 full_path = f"/api/v1/developer/{rel_sub}"

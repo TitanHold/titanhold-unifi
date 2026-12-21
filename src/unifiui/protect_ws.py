@@ -21,7 +21,7 @@ import time
 from typing import Iterator
 import urllib.parse
 
-from .client import InvalidTargetError, UniFiError, redact_secret
+from .client import InvalidTargetError, UniFiError, is_ubiquiti_cloud_host, redact_secret
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME_BYTES = 16 * 1024 * 1024
@@ -137,9 +137,8 @@ def stream_protect_events(
         raise UniFiError("UNIFI_LOCAL_API_KEY is required for Protect WebSocket streaming.")
     ws_url = build_protect_ws_url(console_url)
     parsed = urllib.parse.urlparse(ws_url)
-    host = (parsed.hostname or "").lower()
-    if insecure and (host == "api.ui.com" or host.endswith(".ui.com")):
-        raise InvalidTargetError("Refusing insecure=True for Ubiquiti cloud hosts.")
+    if insecure and is_ubiquiti_cloud_host(ws_url):
+        raise InvalidTargetError("Refusing insecure=True for Ubiquiti cloud hosts (*.ui.com / ui.com).")
     port = parsed.port or 443
     path = parsed.path or "/"
 
