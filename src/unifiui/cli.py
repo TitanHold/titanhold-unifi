@@ -17,6 +17,7 @@ from .openapi import (
     load_openapi_spec,
     search_openapi_spec,
 )
+from .mcp_server import build_server_from_env
 
 
 def load_fixture_json(path: str | Path) -> Any:
@@ -337,6 +338,23 @@ def run_openapi_tool(argv: Sequence[str] | None = None) -> int:
     return 1
 
 
+def run_mcp_server(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Run the 2-tool (unifi_search + unifi_execute) UniFi MCP stdio server."
+    )
+    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--openapi-dir", help="Directory containing cached OpenAPI JSON specs.")
+    parser.add_argument("--knowledge-dir", help="Directory containing Markdown knowledge docs.")
+    args = parser.parse_args(argv)
+
+    server = build_server_from_env(
+        env_file=args.env_file,
+        openapi_dir=args.openapi_dir,
+        knowledge_dir=args.knowledge_dir,
+    )
+    return server.serve_stdio()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="unifiui", description="UniFi Site Manager & Integration API CLI.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -345,6 +363,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub.add_parser("isp-report", help="Summarize ISP WAN metrics.")
     sub.add_parser("proxy", help="Query a console via Cloud Connector proxy.")
     sub.add_parser("openapi", help="Search, diff, or fetch OpenAPI JSON specs.")
+    sub.add_parser("mcp", help="Run the 2-tool MCP stdio server.")
 
     args_list = list(sys.argv[1:] if argv is None else argv)
     if not args_list or args_list[0] in ("-h", "--help"):
@@ -363,6 +382,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return run_connector_proxy(rest)
         if cmd == "openapi":
             return run_openapi_tool(rest)
+        if cmd == "mcp":
+            return run_mcp_server(rest)
         parser.error(f"Unknown command: {cmd}")
     except UniFiError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "unifi-ui-mcp": {
+      "command": "uv",
+      "args": [
+        "run",
+        "--offline",
+        "python",
+        "scripts/unifi_mcp_server.py"
+      ],
+      "env": {
+        "UNIFI_MCP_ALLOW_WRITES": "0"
+      }
+    }
+  }
+}

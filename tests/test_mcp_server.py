@@ -1,0 +1,279 @@
+"""Offline unit and stdio-pipe tests for the 2-tool UniFi MCP server."""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from unifiui.client import RawResponse, UniFiError  # noqa: E402
+from unifiui.config import UniFiConfig  # noqa: E402
+from unifiui.mcp_server import UniFiMCPServer  # noqa: E402
+
+
+class _StubTransport:
+    def __init__(self, responses: list[RawResponse | Exception]) -> None:
+        self.responses = list(responses)
+        self.calls: list[dict[str, object]] = []
+
+    def __call__(self, method: str, url: str, headers, body, timeout: float) -> RawResponse:
+        self.calls.append(
+            {
+                "method": method,
+                "url": url,
+                "headers": dict(headers),
+                "body": body,
+                "timeout": timeout,
+            }
+        )
+        nxt = self.responses.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+
+def _ok_json(payload: object) -> RawResponse:
+    return RawResponse(200, {"Content-Type": "application/json"}, json.dumps(payload).encode("utf-8"))
+
+
+class TestMCPServer(unittest.TestCase):
+    def _make_server(
+        self,
+        *,
+        cfg: UniFiConfig | None = None,
+        openapi_dir: Path | None = None,
+        knowledge_dir: Path | None = None,
+        allow_writes_env: bool = False,
+        transport: _StubTransport | None = None,
+    ) -> UniFiMCPServer:
+        return UniFiMCPServer(
+            config=cfg or UniFiConfig(),
+            openapi_dir=openapi_dir or (ROOT / "exports" / "openapi"),
+            knowledge_dir=knowledge_dir or (ROOT / "knowledge"),
+            allow_writes_env=allow_writes_env,
+            transport_factory=(lambda _surface: transport) if transport is not None else None,
+        )
+
+    def test_protocol_lifecycle_and_two_tools(self) -> None:
+        srv = self._make_server()
+        init = srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+        assert init is not None
+        self.assertEqual(init["result"]["protocolVersion"], "2025-06-18")
+        self.assertEqual(init["result"]["serverInfo"]["name"], "unifi-ui-mcp")
+
+        # Notifications produce no response
+        self.assertIsNone(srv.handle_message({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+
+        ping = srv.handle_message({"jsonrpc": "2.0", "id": 2, "method": "ping"})
+        assert ping is not None
+        self.assertEqual(ping["result"], {})
+
+        tools_resp = srv.handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+        assert tools_resp is not None
+        tools = tools_resp["result"]["tools"]
+        self.assertEqual([t["name"] for t in tools], ["unifi_search", "unifi_execute"])
+
+        unknown = srv.handle_message({"jsonrpc": "2.0", "id": 4, "method": "nope/missing"})
+        assert unknown is not None
+        self.assertEqual(unknown["error"]["code"], -32601)
+
+    def test_serve_stdio_handles_parse_error(self) -> None:
+        srv = self._make_server()
+        stdin = io.StringIO('not-json\n{"jsonrpc":"2.0","id":1,"method":"ping"}\n')
+        stdout = io.StringIO()
+        self.assertEqual(srv.serve_stdio(stdin=stdin, stdout=stdout), 0)
+        lines = [json.loads(line) for line in stdout.getvalue().splitlines()]
+        self.assertEqual(lines[0]["error"]["code"], -32700)
+        self.assertEqual(lines[1]["result"], {})
+
+    def test_unifi_search_openapi_and_knowledge_no_creds(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            spec_dir = Path(tmp) / "specs"
+            spec_dir.mkdir()
+            (spec_dir / "network.json").write_text(
+                json.dumps(
+                    {
+                        "openapi": "3.1.0",
+                        "info": {"title": "Network", "version": "11.2.0"},
+                        "paths": {
+                            "/v1/sites/{siteId}/firewall/policies": {
+                                "get": {
+                                    "operationId": "listFirewallPolicies",
+                                    "summary": "List firewall policies",
+                                    "tags": ["firewall"],
+                                    "parameters": [{"name": "siteId", "in": "path"}],
+                                    "responses": {"200": {"description": "ok"}},
+                                }
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            srv = self._make_server(openapi_dir=spec_dir)
+            res = srv.call_tool(
+                "unifi_search",
+                {"query": "firewall", "detail": True, "path": "/v1/sites/{siteId}/firewall/policies"},
+            )
+            self.assertFalse(res["isError"])
+            body = json.loads(res["content"][0]["text"])
+            self.assertEqual(body["openapi_specs_loaded"], ["network.json"])
+            self.assertEqual(len(body["endpoint_matches"]), 1)
+            self.assertIn("operation_detail", body["endpoint_matches"][0])
+            self.assertGreaterEqual(len(body["knowledge_matches"]), 1)
+
+    def test_unifi_search_missing_specs_gives_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            srv = self._make_server(openapi_dir=Path(tmp) / "does-not-exist")
+            res = srv.call_tool("unifi_search", {"query": "whoami", "scope": "openapi"})
+            self.assertFalse(res["isError"])
+            body = json.loads(res["content"][0]["text"])
+            self.assertEqual(body["openapi_specs_loaded"], [])
+            self.assertIn("hint", body)
+
+    def test_unifi_execute_unconfigured_and_rejects_secret_arg(self) -> None:
+        srv = self._make_server()
+        r1 = srv.call_tool("unifi_execute", {"surface": "site_manager", "path": "/v1/whoami"})
+        self.assertTrue(r1["isError"])
+        self.assertEqual(json.loads(r1["content"][0]["text"])["status"], "unconfigured")
+
+        r2 = srv.call_tool("unifi_execute", {"surface": "site_manager", "path": "/v1/whoami", "api_key": "nope"})
+        self.assertTrue(r2["isError"])
+        self.assertIn("Unexpected argument", json.loads(r2["content"][0]["text"])["error"])
+
+    def test_unifi_execute_dual_lock_writes_and_query_post(self) -> None:
+        cfg = UniFiConfig(api_key="cloud-secret")
+        # Both locks off -> blocked
+        srv_ro = self._make_server(cfg=cfg, allow_writes_env=False, transport=_StubTransport([]))
+        b1 = srv_ro.call_tool("unifi_execute", {"surface": "site_manager", "method": "DELETE", "path": "/v1/sites/s1"})
+        self.assertTrue(b1["isError"])
+        self.assertEqual(json.loads(b1["content"][0]["text"])["status"], "blocked")
+
+        # confirm_write=true alone -> still blocked
+        b2 = srv_ro.call_tool(
+            "unifi_execute",
+            {"surface": "site_manager", "method": "DELETE", "path": "/v1/sites/s1", "confirm_write": True},
+        )
+        self.assertTrue(b2["isError"])
+        self.assertEqual(json.loads(b2["content"][0]["text"])["status"], "blocked")
+
+        # Allowlisted read-only query POST succeeds even with both locks off
+        tx_q = _StubTransport([_ok_json({"data": [{"ok": True}]})])
+        srv_q = self._make_server(cfg=cfg, allow_writes_env=False, transport=tx_q)
+        ok_q = srv_q.call_tool(
+            "unifi_execute",
+            {"surface": "site_manager", "method": "POST", "path": "/v1/isp-metrics/1h/query", "body": {"sites": []}},
+        )
+        self.assertFalse(ok_q["isError"])
+        self.assertEqual(json.loads(ok_q["content"][0]["text"])["status"], "ok")
+
+        # Env lock on without confirm_write -> blocked
+        srv_rw = self._make_server(cfg=cfg, allow_writes_env=True, transport=_StubTransport([]))
+        b3 = srv_rw.call_tool("unifi_execute", {"surface": "site_manager", "method": "DELETE", "path": "/v1/sites/s1"})
+        self.assertTrue(b3["isError"])
+        self.assertEqual(json.loads(b3["content"][0]["text"])["status"], "blocked")
+
+        # Both locks on -> succeeds
+        tx_w = _StubTransport([_ok_json({"deleted": True})])
+        srv_rw_ok = self._make_server(cfg=cfg, allow_writes_env=True, transport=tx_w)
+        w_ok = srv_rw_ok.call_tool(
+            "unifi_execute",
+            {"surface": "site_manager", "method": "DELETE", "path": "/v1/sites/s1", "confirm_write": True},
+        )
+        self.assertFalse(w_ok["isError"])
+        self.assertEqual(tx_w.calls[0]["method"], "DELETE")
+
+    def test_unifi_execute_surfaces_and_error_redaction(self) -> None:
+        secret_cloud = "sk-cloud-secret-999"
+        secret_access = "tok-access-777"
+        cfg = UniFiConfig(
+            api_key=secret_cloud,
+            console_id="host-1",
+            console_url="https://192.0.2.10",
+            local_api_key="local-key-555",
+            access_url="https://192.0.2.10:12445",
+            access_token=secret_access,
+        )
+
+        # Cloud connector clamps timeout to 25s and supports innerspace
+        tx_cc = _StubTransport([_ok_json({"plans": []})])
+        srv_cc = self._make_server(cfg=cfg, transport=tx_cc)
+        r_cc = srv_cc.call_tool(
+            "unifi_execute",
+            {"surface": "cloud_connector", "app": "innerspace", "path": "floor_plans", "timeout_seconds": 60},
+        )
+        self.assertFalse(r_cc["isError"])
+        self.assertEqual(tx_cc.calls[0]["timeout"], 25.0)
+        self.assertIn("/proxy/innerspace/integration/v1/floor_plans", str(tx_cc.calls[0]["url"]))
+
+        # Access local uses Bearer auth and prefixes /api/v1/developer/
+        tx_acc = _StubTransport([_ok_json({"doors": []})])
+        srv_acc = self._make_server(cfg=cfg, transport=tx_acc)
+        r_acc = srv_acc.call_tool("unifi_execute", {"surface": "access_local", "path": "doors"})
+        self.assertFalse(r_acc["isError"])
+        self.assertEqual(tx_acc.calls[0]["headers"]["Authorization"], f"Bearer {secret_access}")  # type: ignore[index]
+        self.assertTrue(str(tx_acc.calls[0]["url"]).endswith("/api/v1/developer/doors"))
+
+        # Pagination on site_manager
+        tx_pg = _StubTransport(
+            [
+                _ok_json({"data": [{"id": "s1"}], "nextToken": "n1"}),
+                _ok_json({"data": [{"id": "s2"}]}),
+            ]
+        )
+        srv_pg = self._make_server(cfg=cfg, transport=tx_pg)
+        r_pg = srv_pg.call_tool("unifi_execute", {"surface": "site_manager", "path": "/v1/sites", "paginate": True})
+        self.assertFalse(r_pg["isError"])
+        self.assertEqual(json.loads(r_pg["content"][0]["text"])["count"], 2)
+
+        # Network error yields status=unknown and redacts secrets
+        tx_err = _StubTransport([UniFiError(f"boom {secret_cloud}")])
+        srv_err = self._make_server(cfg=cfg, transport=tx_err)
+        r_err = srv_err.call_tool("unifi_execute", {"surface": "site_manager", "path": "/v1/whoami"})
+        self.assertTrue(r_err["isError"])
+        text = r_err["content"][0]["text"]
+        self.assertNotIn(secret_cloud, text)
+        self.assertEqual(json.loads(text)["status"], "unknown")
+
+    def test_stdio_subprocess_end_to_end(self) -> None:
+        reqs = "\n".join(
+            [
+                json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}}),
+                json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {"name": "unifi_search", "arguments": {"query": "InnerSpace", "scope": "knowledge", "limit": 3}},
+                    }
+                ),
+            ]
+        ) + "\n"
+        proc = subprocess.run(
+            [sys.executable, "scripts/unifi_mcp_server.py", "--env-file", "does-not-exist.env"],
+            cwd=ROOT,
+            input=reqs,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        lines = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+        self.assertEqual(len(lines), 3)
+        self.assertEqual([t["name"] for t in lines[1]["result"]["tools"]], ["unifi_search", "unifi_execute"])
+        search_payload = json.loads(lines[2]["result"]["content"][0]["text"])
+        self.assertEqual(search_payload["status"], "ok")
+        self.assertGreaterEqual(len(search_payload["knowledge_matches"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

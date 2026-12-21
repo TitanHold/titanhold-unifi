@@ -1,6 +1,6 @@
 # Compact 2-Tool MCP Architecture Design (`search` + `execute`)
 
-**Status:** Design blueprint (`2026-12-21`) — not yet implemented as a live MCP server.
+**Status:** Implemented (`2026-12-21`) in [src/unifiui/mcp_server.py](../src/unifiui/mcp_server.py) and [scripts/unifi_mcp_server.py](../scripts/unifi_mcp_server.py) (zero third-party dependencies, stdio JSON-RPC 2.0). Copy [mcp_config.example.json](../mcp_config.example.json) into your MCP client config to register it.
 
 Inspired by code-mode MCP designs (e.g., `jmpijll/unifi-code-mode-mcp`) and credential-free doc-search MCPs (e.g., `KallistoX/mcp-unifi-applications`), this blueprint avoids dumping 200–350+ individual UniFi tool schemas into an LLM's context window.
 

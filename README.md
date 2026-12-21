@@ -39,6 +39,7 @@ unifiuiapiai/
 │   ├── unifi_isp_report.py
 │   ├── unifi_connector_proxy.py
 │   ├── unifi_openapi_tool.py  # Search, diff, and fetch OpenAPI JSON specs
+│   ├── unifi_mcp_server.py    # 2-tool (unifi_search + unifi_execute) stdio MCP server
 │   └── snippets/
 │       ├── powershell.ps1     # Windows PowerShell 5.1+ snippets
 │       └── curl.sh            # POSIX curl one-liners
@@ -100,6 +101,9 @@ uv run --offline python scripts/unifi_connector_proxy.py --console-id <HOST_ID> 
 uv run --offline python scripts/unifi_openapi_tool.py search --spec exports/openapi/network.json --query firewall
 uv run --offline python scripts/unifi_openapi_tool.py diff --old old.json --new new.json
 
+# Run the compact 2-tool MCP stdio server (copy mcp_config.example.json into your client)
+uv run --offline python scripts/unifi_mcp_server.py
+
 # Run offline tests & plugin validation
 uv run --offline python -m unittest discover -s tests -v
 ```
@@ -113,7 +117,7 @@ uv run --offline python -m unittest discover -s tests -v
 
 ## Roadmap Ideas
 
-- Build the compact 2-tool (`unifi_search` + `unifi_execute`) read-only MCP server outlined in [knowledge/mcp-architecture-design.md](./knowledge/mcp-architecture-design.md).
+- Wire `mcp_config.example.json` into a live client against a Viewer/View-Only API key and cached `developer.ui.com` OpenAPI specs.
 - Add a Protect WebSocket event listener script (`WS /v1/subscribe/events`).
 - Add an Access webhook signature verifier helper.
 - Add an optional read-only MCP server wrapper once live workflows stabilize.
