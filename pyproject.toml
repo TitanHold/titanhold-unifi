@@ -1,5 +1,5 @@
 [project]
-name = "unifiuiapiai"
+name = "titanhold-unifi"
 version = "0.1.0"
 description = "Skills, scripts, and knowledge base for unifi.ui.com, UniFi Site Manager API, Cloud Connector, local Integration APIs, legacy controller APIs, SSH/CLI, and web UI runbooks."
 readme = "README.md"

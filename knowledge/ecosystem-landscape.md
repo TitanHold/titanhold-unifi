@@ -2,7 +2,7 @@
 
 **Surveyed live via GitHub (`gh`) and `developer.ui.com`:** `2026-12-21`.
 
-Reference map of public projects adjacent to `unifiuiapiai` — useful for avoiding duplicated work, spotting new Ubiquiti API surfaces, and borrowing proven design patterns while respecting licenses.
+Reference map of public projects adjacent to `titanhold-unifi` — useful for avoiding duplicated work, spotting new Ubiquiti API surfaces, and borrowing proven design patterns while respecting licenses.
 
 > **Official Ubiquiti GitHub note:** As of `2026-12-21`, the `Ubiquiti` GitHub organization hosts almost nothing public (`Ubiquiti/support-tools`, 2 stars). Authoritative OpenAPI specs and guides live on [developer.ui.com](https://developer.ui.com/).
 
@@ -75,5 +75,5 @@ Reference map of public projects adjacent to `unifiuiapiai` — useful for avoid
 
 1. **Track specs, not just prose:** Automated OpenAPI snapshots + version diffs (`scripts/unifi_openapi_tool.py`) catch drift across Network 9.x–11.x, Protect, InnerSpace, Mobility, and Site Manager without hand-editing hundreds of routes.
 2. **Keep tool surface small for AI agents:** Prefer a compact 2-tool (`search` + `execute`) MCP design over registering 300+ tool schemas — see [mcp-architecture-design.md](./mcp-architecture-design.md).
-3. **Niche of `unifiuiapiai`:** Zero-dependency stdlib Python (`uv run --offline`), strict read-only + TLS-pinned defaults, cross-platform PowerShell 5.1 + POSIX `curl` snippets, and unified coverage of official APIs + legacy/SSH fallback + `unifi.ui.com` web UI runbooks.
+3. **Niche of `titanhold-unifi`:** Zero-dependency stdlib Python (`uv run --offline`), strict read-only + TLS-pinned defaults, cross-platform PowerShell 5.1 + POSIX `curl` snippets, and unified coverage of official APIs + legacy/SSH fallback + `unifi.ui.com` web UI runbooks.
 4. **License hygiene:** Do not copy code or content from unlicensed repos (`beezly/unifi-apis`, `opastorello/unifi-api-docs`, `odrobnik/unifi-skill`, `ironicbadger/codex-skill-unifi-network-ops`). Use them strictly as ecosystem references and pull authoritative specs directly from `developer.ui.com`.

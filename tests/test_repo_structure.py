@@ -224,6 +224,7 @@ class TestRepoStructure(unittest.TestCase):
 
     def test_relative_markdown_links(self) -> None:
         md_files = list(ROOT.glob("*.md")) + list((ROOT / "rules").glob("*.md"))
+        md_files += list((ROOT / "docs").glob("*.md"))
         md_files += list((ROOT / "skills").rglob("*.md"))
         md_files += list((ROOT / "knowledge").rglob("*.md"))
         for md_file in md_files:

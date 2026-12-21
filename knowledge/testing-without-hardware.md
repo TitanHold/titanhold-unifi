@@ -2,7 +2,7 @@
 
 **Verified:** `2026-12-21`.
 
-While physical UniFi consoles, APs, switches, cameras, or Access hubs are being procured, you can verify almost the entire `unifiuiapiai` stack using the five progressive tiers below — from zero-network offline tests up to a real self-hosted UniFi OS Server linked to `unifi.ui.com`.
+While physical UniFi consoles, APs, switches, cameras, or Access hubs are being procured, you can verify almost the entire `titanhold-unifi` stack using the five progressive tiers below — from zero-network offline tests up to a real self-hosted UniFi OS Server linked to `unifi.ui.com`.
 
 ---
 
