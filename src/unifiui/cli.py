@@ -10,8 +10,8 @@ import sys
 from typing import Any, Sequence
 
 from .audit import audit_inventory, format_audit_table, render_audit_html
-from .client import UniFiClient, UniFiError
-from .config import UniFiConfig, load_config
+from .client import UniFiClient, UniFiError, redact_secret
+from .config import UniFiConfig, load_config, load_dotenv
 from .mcp_server import build_server_from_env
 from .openapi import (
     DEFAULT_ALLOWED_SPEC_HOSTS,
@@ -41,7 +41,13 @@ def _finite_number(val: Any) -> float | None:
 
 
 def load_fixture_json(path: str | Path) -> Any:
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    try:
+        raw = Path(path).read_text(encoding="utf-8")
+        return json.loads(raw)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise UniFiError(f"Failed reading JSON file '{path}': {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise UniFiError(f"Invalid JSON in file '{path}': {exc.msg}") from exc
 
 
 def _make_cloud_client(cfg: UniFiConfig, *, allow_writes: bool = False, timeout: float = 25.0) -> UniFiClient:
@@ -71,10 +77,13 @@ def summarize_inventory(data: dict[str, Any]) -> str:
     if hosts:
         lines.append(f"  {'ID':<26} {'NAME':<28} {'TYPE':<14} {'STATE':<12}")
         for host in hosts:
+            if not isinstance(host, dict):
+                continue
             reported = host.get("reportedState") if isinstance(host.get("reportedState"), dict) else {}
+            hardware = reported.get("hardware") if isinstance(reported.get("hardware"), dict) else {}
             host_id = str(host.get("id", "-"))
             name = str(reported.get("name") or host.get("name") or "-")
-            h_type = str(host.get("type") or reported.get("hardware", {}).get("shortname") or "-")
+            h_type = str(host.get("type") or hardware.get("shortname") or "-")
             state = str(reported.get("state") or host.get("state") or "-")
             lines.append(f"  {host_id:<26} {name:<28} {h_type:<14} {state:<12}")
     else:
@@ -85,6 +94,8 @@ def summarize_inventory(data: dict[str, Any]) -> str:
     if sites:
         lines.append(f"  {'SITE_ID':<26} {'HOST_ID':<26} {'NAME':<28}")
         for site in sites:
+            if not isinstance(site, dict):
+                continue
             meta = site.get("meta") if isinstance(site.get("meta"), dict) else {}
             site_id = str(site.get("siteId") or site.get("id") or "-")
             host_id = str(site.get("hostId") or "-")
@@ -179,6 +190,8 @@ def run_inventory(argv: Sequence[str] | None = None) -> int:
 
     if args.offline_fixture:
         data = load_fixture_json(args.offline_fixture)
+        if not isinstance(data, dict):
+            raise UniFiError("Inventory fixture JSON must be an object.")
     else:
         cfg = load_config(args.env_file)
         client = _make_cloud_client(cfg)
@@ -419,6 +432,8 @@ def run_audit(argv: Sequence[str] | None = None) -> int:
     sdwan_data = None
     if args.offline_fixture:
         raw = load_fixture_json(args.offline_fixture)
+        if not isinstance(raw, dict):
+            raise UniFiError("Audit fixture JSON must be an object with hosts/sites/devices keys.")
         inv = raw
         isp_data = raw.get("isp_metrics")
         sdwan_data = raw.get("sdwan_configs")
@@ -472,7 +487,7 @@ def run_search(argv: Sequence[str] | None = None) -> int:
         openapi_dir=args.openapi_dir,
         knowledge_dir=args.knowledge_dir,
     )
-    payload, is_err = server._run_search(  # noqa: SLF001 - intentional single code path for AI/human parity
+    payload, is_err = server.search(
         {
             k: v
             for k, v in {
@@ -494,13 +509,21 @@ def run_search(argv: Sequence[str] | None = None) -> int:
     eps = payload.get("endpoint_matches", [])
     kbs = payload.get("knowledge_matches", [])
     print(f"OpenAPI specs loaded: {', '.join(payload.get('openapi_specs_loaded', [])) or '(none)'}")
+    if payload.get("spec_errors"):
+        print("Spec errors:")
+        for err_msg in payload["spec_errors"]:
+            print(f"  - {err_msg}")
     if payload.get("hint"):
         print(f"Hint: {payload['hint']}")
     print(f"\nEndpoints ({len(eps)}):")
     for rec in eps:
         print(f"  {rec['method']:<7} {rec['path']:<48} {rec['summary']} [{rec['spec']}]")
-        if args.detail and "operation_detail" in rec:
-            print(json.dumps(rec["operation_detail"], indent=4))
+        if args.detail:
+            if "operation_detail" in rec:
+                print(json.dumps(rec["operation_detail"], indent=4))
+            elif "operation_detail_preview" in rec:
+                print("  [truncated preview]")
+                print(rec["operation_detail_preview"])
     print(f"\nKnowledge ({len(kbs)}):")
     for hit in kbs:
         print(f"  {hit['file']}:{hit['line']} ({hit['heading']}): {hit['snippet']}")
@@ -558,18 +581,22 @@ def run_request(argv: Sequence[str] | None = None) -> int:
     if args.app:
         req_args["app"] = args.app
     if args.params_json:
-        req_args["params"] = json.loads(args.params_json)
+        try:
+            req_args["params"] = json.loads(args.params_json)
+        except json.JSONDecodeError as exc:
+            raise UniFiError(f"Invalid JSON passed to --params-json: {exc.msg}") from exc
     if args.body_file:
         req_args["body"] = load_fixture_json(args.body_file)
 
-    payload, is_err = server._run_execute(req_args)  # noqa: SLF001 - intentional single code path for AI/human parity
-    print(json.dumps(payload, indent=2))
+    payload, is_err = server.execute(req_args)
+    print(redact_secret(json.dumps(payload, indent=2), server._all_secrets()))  # noqa: SLF001
     return 1 if is_err else 0
 
 
 def run_webhook_verify(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Verify a UniFi Access HMAC-SHA256 webhook signature.")
+    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
     parser.add_argument("--body-file", required=True, help="Path to raw webhook request body bytes.")
     parser.add_argument("--signature", required=True, help="Signature header value (t=...,v1=..., sha256=..., or hex).")
     parser.add_argument(
@@ -583,7 +610,12 @@ def run_webhook_verify(argv: Sequence[str] | None = None) -> int:
     import os
 
     secret = os.environ.get(args.secret_env, "")
-    raw_body = Path(args.body_file).read_bytes()
+    if not secret and args.env_file:
+        secret = load_dotenv(args.env_file, mutate_environ=False).get(args.secret_env, "")
+    try:
+        raw_body = Path(args.body_file).read_bytes()
+    except OSError as exc:
+        raise UniFiError(f"Failed reading webhook body file '{args.body_file}': {exc}") from exc
     result = verify_access_webhook_signature(
         raw_body,
         args.signature,

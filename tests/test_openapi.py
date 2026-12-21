@@ -119,6 +119,68 @@ class TestOpenApiTooling(unittest.TestCase):
         self.assertIsNotNone(next_req)
         self.assertEqual(next_req.full_url, "https://developer.ui.com/v2/openapi.json")
 
+    def test_whitespace_summary_refs_and_schema_diff(self) -> None:
+        old_s = {
+            "openapi": "3.1.0",
+            "info": {"version": "1.0"},
+            "components": {
+                "parameters": {
+                    "SiteId": {"name": "siteId", "in": "path", "required": True},
+                    "FilterQ": {"name": "filter", "in": "query", "required": False},
+                }
+            },
+            "paths": {
+                "/v1/items/{siteId}": {
+                    "parameters": [{"$ref": "#/components/parameters/SiteId"}],
+                    "post": {
+                        "summary": "   ",
+                        "description": "\n\n",
+                        "parameters": [
+                            {"$ref": "#/components/parameters/FilterQ"},
+                            {"name": "filter", "in": "header", "required": False},
+                        ],
+                        "requestBody": {"content": {"application/json": {"schema": {"type": "object"}}}},
+                        "responses": {"200": {"description": "ok"}},
+                    },
+                }
+            },
+        }
+        new_s = {
+            "openapi": "3.1.0",
+            "info": {"version": "2.0"},
+            "components": {
+                "parameters": {
+                    "SiteId": {"name": "siteId", "in": "path", "required": True},
+                    "FilterQ": {"name": "filter", "in": "query", "required": True},
+                }
+            },
+            "paths": {
+                "/v1/items/{siteId}": {
+                    "parameters": [{"$ref": "#/components/parameters/SiteId"}],
+                    "post": {
+                        "summary": "   ",
+                        "parameters": [
+                            {"$ref": "#/components/parameters/FilterQ"},
+                            {"name": "filter", "in": "header", "required": False},
+                        ],
+                        "requestBody": {"content": {"application/json": {"schema": {"type": "array"}}}},
+                        "responses": {"200": {"description": "created"}},
+                    },
+                }
+            },
+        }
+        eps = search_openapi_spec(old_s, query="items")
+        self.assertEqual(len(eps), 1)
+        self.assertEqual(eps[0].summary, "")
+        self.assertEqual(eps[0].parameters, ("siteId", "filter"))
+
+        diff = diff_openapi_specs(old_s, new_s)
+        self.assertEqual(diff["summary"]["changed"], 1)
+        ch = diff["changed"][0]["changes"]
+        self.assertTrue(ch["request_body_changed"])
+        self.assertTrue(ch["responses_changed"])
+        self.assertEqual(ch["parameters_required_changed"], [{"name": "filter", "in": "query", "from": False, "to": True}])
+
     def test_cli_script_search_and_diff_offline(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             old_p = Path(tmp) / "old.json"

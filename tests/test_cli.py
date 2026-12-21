@@ -90,6 +90,94 @@ class TestCliAndScripts(unittest.TestCase):
                 )
                 self.assertEqual(proc.returncode, 0, msg=f"{args} failed: {proc.stderr}")
 
+    def test_cli_parity_redaction_null_hardware_and_error_handling(self) -> None:
+        import hashlib
+        import hmac
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from unifiui.cli import run_audit, run_request, run_search, run_webhook_verify
+        from unifiui.client import RawResponse, UniFiError
+        from unifiui.config import UniFiConfig
+        from unifiui.mcp_server import UniFiMCPServer
+
+        # M-08: hardware: null does not crash summarize_inventory
+        out = summarize_inventory(
+            {
+                "hosts": [{"id": "h1", "reportedState": {"name": "N1", "hardware": None, "state": "connected"}}],
+                "sites": [None],
+                "devices": [],
+            }
+        )
+        self.assertIn("N1", out)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # V-02: run_audit --offline-fixture rejects non-dict JSON cleanly with UniFiError
+            arr_p = Path(tmp) / "arr.json"
+            arr_p.write_text("[1, 2, 3]", encoding="utf-8")
+            with self.assertRaises(UniFiError):
+                run_audit(["--offline-fixture", str(arr_p)])
+
+            # M-08: run_search --detail prints operation_detail_preview and spec_errors in table mode
+            sp_dir = Path(tmp) / "specs"
+            sp_dir.mkdir()
+            (sp_dir / "bad.json").write_text("{not json", encoding="utf-8")
+            big_desc = "D" * 18000
+            (sp_dir / "big.json").write_text(
+                json.dumps(
+                    {
+                        "openapi": "3.1.0",
+                        "paths": {
+                            "/v1/big": {"get": {"summary": "Big op", "description": big_desc}}
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = run_search(["--query", "big", "--detail", "--openapi-dir", str(sp_dir), "--scope", "openapi"])
+            self.assertEqual(rc, 0)
+            self.assertIn("Spec errors:", buf.getvalue())
+            self.assertIn("[truncated preview]", buf.getvalue())
+
+            # M-08: run_request redacts echoed secrets inside 2xx response data
+            secret = "super-echoed-secret-xyz"
+            srv = UniFiMCPServer(
+                config=UniFiConfig(api_key=secret),
+                openapi_dir=sp_dir,
+                knowledge_dir=Path(tmp),
+                transport_factory=lambda _s: lambda _m, _u, _h, _b, _t: RawResponse(
+                    200,
+                    {"Content-Type": "application/json"},
+                    json.dumps({"echo": f"leaked {secret}"}).encode("utf-8"),
+                ),
+            )
+            req_buf = io.StringIO()
+            with mock.patch("unifiui.cli.build_server_from_env", return_value=srv):
+                with redirect_stdout(req_buf):
+                    rc_req = run_request(["--surface", "site_manager", "--path", "/v1/whoami"])
+            self.assertEqual(rc_req, 0)
+            self.assertNotIn(secret, req_buf.getvalue())
+            self.assertIn("[REDACTED]", req_buf.getvalue())
+
+            # M-08: run_webhook_verify supports --env-file
+            hook_secret = "wh-env-secret"
+            env_p = Path(tmp) / "hook.env"
+            env_p.write_text(f"UNIFI_ACCESS_WEBHOOK_SECRET={hook_secret}\n", encoding="utf-8")
+            body_p = Path(tmp) / "body.bin"
+            raw_b = b'{"ev":"unlock"}'
+            body_p.write_bytes(raw_b)
+            sig = "sha256=" + hmac.new(hook_secret.encode(), raw_b, hashlib.sha256).hexdigest()
+            wh_buf = io.StringIO()
+            with mock.patch.dict("os.environ", {}, clear=True):
+                with redirect_stdout(wh_buf):
+                    rc_wh = run_webhook_verify(
+                        ["--env-file", str(env_p), "--body-file", str(body_p), "--signature", sig]
+                    )
+            self.assertEqual(rc_wh, 0)
+            self.assertTrue(json.loads(wh_buf.getvalue())["valid"])
+
 
 if __name__ == "__main__":
     unittest.main()
