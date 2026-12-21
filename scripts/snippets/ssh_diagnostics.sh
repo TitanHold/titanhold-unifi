@@ -28,7 +28,8 @@ unifi_redact_mca_dump() {
       _py="python"
     fi
     if [ -n "${_py}" ]; then
-      "${_py}" - <<'PYEOF'
+      "${_py}" -c '
+# UNIFI_REDACT_PY_START
 import json
 import re
 import sys
@@ -38,7 +39,7 @@ SECRET_KEY_RE = re.compile(
     re.IGNORECASE,
 )
 RAW_FALLBACK_RE = re.compile(
-    r'("([^"]*(?:pass|secret|psk|token|key|auth|community|shadow|priv)[^"]*)"\s*:\s*)"((?:\\.|[^"\\])*)"',
+    "(\"[^\"]*(?:pass|secret|psk|token|key|auth|community|shadow|priv)[^\"]*\"\\s*:\\s*)\"(?:\\\\.|[^\"\\\\])*\"",
     re.IGNORECASE,
 )
 
@@ -64,10 +65,11 @@ raw = sys.stdin.read()
 try:
     parsed = json.loads(raw)
 except (ValueError, json.JSONDecodeError):
-    sys.stdout.write(RAW_FALLBACK_RE.sub(r'\1"[REDACTED]"', raw))
+    sys.stdout.write(RAW_FALLBACK_RE.sub("\\1\"[REDACTED]\"", raw))
 else:
     sys.stdout.write(json.dumps(scrub(parsed), indent=2) + "\n")
-PYEOF
+# UNIFI_REDACT_PY_END
+'
     else
       awk '
         {
