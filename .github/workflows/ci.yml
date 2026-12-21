@@ -24,8 +24,9 @@ jobs:
         run: |
           sh -n scripts/snippets/curl.sh
           sh -n scripts/snippets/ssh_diagnostics.sh
+          sh -n containers/unifi-network/init-mongo.sh
           if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck -s sh scripts/snippets/curl.sh scripts/snippets/ssh_diagnostics.sh
+            shellcheck -s sh scripts/snippets/curl.sh scripts/snippets/ssh_diagnostics.sh containers/unifi-network/init-mongo.sh
           else
             echo "shellcheck not installed" >&2
             exit 1

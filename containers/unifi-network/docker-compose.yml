@@ -1,0 +1,59 @@
+services:
+  unifi-db:
+    image: docker.io/library/mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
+    container_name: unifi-db
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_INITDB_ROOT_USERNAME:?Set MONGO_INITDB_ROOT_USERNAME in .env}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}
+      - MONGO_USER=${MONGO_USER:?Set MONGO_USER in .env}
+      - MONGO_PASS=${MONGO_PASS:?Set MONGO_PASS in .env}
+      - MONGO_DBNAME=${MONGO_DBNAME:-unifi}
+      - MONGO_AUTHSOURCE=admin
+    volumes:
+      - unifi-mongo-data:/data/db
+      - ./init-mongo.sh:/docker-entrypoint-initdb.d/init-mongo.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"db.runCommand({ ping: 1 }).ok\" >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
+
+  unifi-network-application:
+    image: ghcr.io/linuxserver/unifi-network-application:10.6.109-ls159@sha256:6894641535ce0f052802fa9090789601148f1854fc9a147d88fd7018960f1fc2
+    container_name: unifi-network-application
+    depends_on:
+      unifi-db:
+        condition: service_healthy
+    environment:
+      - PUID=${PUID:-1000}
+      - PGID=${PGID:-1000}
+      - TZ=${TZ:-Etc/UTC}
+      - MONGO_USER=${MONGO_USER:?Set MONGO_USER in .env}
+      - MONGO_PASS=${MONGO_PASS:?Set MONGO_PASS in .env}
+      - MONGO_HOST=unifi-db
+      - MONGO_PORT=27017
+      - MONGO_DBNAME=${MONGO_DBNAME:-unifi}
+      - MONGO_AUTHSOURCE=admin
+      - MEM_LIMIT=1024
+      - MEM_STARTUP=512
+    volumes:
+      - unifi-network-config:/config
+    ports:
+      - "${UNIFI_BIND_ADDR:-127.0.0.1}:${UNIFI_HTTPS_PORT:-8443}:8443"
+      # Optional LAN device adoption / STUN ports (uncomment only on a trusted LAN):
+      # - "8080:8080"
+      # - "3478:3478/udp"
+      # - "10001:10001/udp"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -kfsS https://127.0.0.1:8443/status >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+    restart: unless-stopped
+
+volumes:
+  unifi-mongo-data:
+  unifi-network-config:
