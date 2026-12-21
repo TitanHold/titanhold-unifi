@@ -213,13 +213,17 @@ class TestMCPServer(unittest.TestCase):
         self.assertEqual(tx_cc.calls[0]["timeout"], 25.0)
         self.assertIn("/proxy/innerspace/integration/v1/floor_plans", str(tx_cc.calls[0]["url"]))
 
-        # Access local uses Bearer auth and prefixes /api/v1/developer/
-        tx_acc = _StubTransport([_ok_json({"doors": []})])
+        # Access local uses Bearer auth and prefixes /api/v1/developer/ without double-prefixing
+        tx_acc = _StubTransport([_ok_json({"doors": []}), _ok_json({"ok": True})])
         srv_acc = self._make_server(cfg=cfg, transport=tx_acc)
         r_acc = srv_acc.call_tool("unifi_execute", {"surface": "access_local", "path": "doors"})
         self.assertFalse(r_acc["isError"])
         self.assertEqual(tx_acc.calls[0]["headers"]["Authorization"], f"Bearer {secret_access}")  # type: ignore[index]
         self.assertTrue(str(tx_acc.calls[0]["url"]).endswith("/api/v1/developer/doors"))
+        r_acc_root = srv_acc.call_tool("unifi_execute", {"surface": "access_local", "path": "api/v1/developer"})
+        self.assertFalse(r_acc_root["isError"])
+        self.assertTrue(str(tx_acc.calls[1]["url"]).endswith("/api/v1/developer"))
+        self.assertNotIn("/api/v1/developer/api/v1/developer", str(tx_acc.calls[1]["url"]))
 
         # Pagination on site_manager
         tx_pg = _StubTransport(

@@ -27,6 +27,7 @@ _READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _READ_ONLY_POST_PATTERN = re.compile(r"^/(?:v1|ea)/isp-metrics/(?:5m|1h)/query\Z")
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]+\Z")
 _ALLOWED_APPS = frozenset({"network", "protect", "access", "talk", "connect", "innerspace"})
+_FORBIDDEN_ENCODED_RE = re.compile(r"%(?:2e|2f|5c|7f|[01][0-9a-f])", re.IGNORECASE)
 
 
 class UniFiError(Exception):
@@ -119,18 +120,66 @@ def validate_identifier(value: str, label: str) -> str:
     return cleaned
 
 
+def is_ubiquiti_cloud_host(url_or_host: str) -> bool:
+    """Return True for ui.com or any *.ui.com host (trailing FQDN dot normalized)."""
+    raw = (url_or_host or "").strip()
+    if "://" in raw:
+        host = urllib.parse.urlparse(raw).hostname or ""
+    else:
+        host = raw
+    norm = host.strip().rstrip(".").lower()
+    return norm == "ui.com" or norm.endswith(".ui.com")
+
+
+def _iteratively_unquote_checked(value: str, label: str, *, max_rounds: int = 8) -> str:
+    """Reject forbidden characters/encodings across iterative URL-decoding rounds."""
+    cur = value
+    for _ in range(max_rounds):
+        if _FORBIDDEN_ENCODED_RE.search(cur):
+            raise InvalidTargetError(f"{label} contains forbidden percent-encoded sequence.")
+        if "\\" in cur or "?" in cur or "#" in cur or any(ord(ch) < 32 or ord(ch) == 127 for ch in cur):
+            raise InvalidTargetError(f"{label} contains disallowed characters.")
+        nxt = urllib.parse.unquote(cur)
+        if nxt == cur:
+            return cur
+        cur = nxt
+    raise InvalidTargetError(f"{label} exceeded maximum URL-decoding depth.")
+
+
 def validate_proxy_subpath(subpath: str) -> str:
     """Validate a relative Integration API subpath under integration/v1/."""
-    cleaned = subpath.strip().lstrip("/")
+    if not isinstance(subpath, str):
+        raise InvalidTargetError("Proxy subpath must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in subpath):
+        raise InvalidTargetError("Proxy subpath contains disallowed characters.")
+    cleaned = subpath.strip()
+    if cleaned.startswith("/"):
+        cleaned = cleaned[1:]
     if not cleaned:
         raise InvalidTargetError("Proxy subpath must not be empty.")
-    if "\\" in cleaned or "?" in cleaned or "#" in cleaned or any(ord(ch) < 32 for ch in cleaned):
-        raise InvalidTargetError("Proxy subpath contains disallowed characters.")
+    _iteratively_unquote_checked(cleaned, "Proxy subpath")
     segments = cleaned.split("/")
     for seg in segments:
         if not seg or seg in (".", ".."):
             raise InvalidTargetError("Proxy subpath must not contain empty, '.', or '..' segments.")
+        decoded_seg = _iteratively_unquote_checked(seg, "Proxy subpath segment")
+        if not decoded_seg or decoded_seg in (".", "..") or "/" in decoded_seg:
+            raise InvalidTargetError("Proxy subpath must not contain traversal or separator segments.")
     return "/".join(segments)
+
+
+def validate_api_path(path: str) -> str:
+    """Validate an absolute API path (rejecting traversal, double slashes, and smuggling)."""
+    if not isinstance(path, str):
+        raise InvalidTargetError("API path must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in path):
+        raise InvalidTargetError("API path contains disallowed characters.")
+    cleaned = path.strip()
+    if not cleaned:
+        raise InvalidTargetError("API path must not be empty.")
+    if cleaned.startswith("//"):
+        raise InvalidTargetError("API path must not start with '//'.")
+    return f"/{validate_proxy_subpath(cleaned)}"
 
 
 def is_read_only_request(method: str, path: str) -> bool:
@@ -276,9 +325,8 @@ class UniFiClient:
     ) -> None:
         self._api_key = api_key.strip()
         self.base_url = validate_https_url(base_url, allow_http=allow_http)
-        hostname = (urllib.parse.urlparse(self.base_url).hostname or "").lower()
-        if insecure and (hostname == "api.ui.com" or hostname.endswith(".ui.com")):
-            raise InvalidTargetError("Refusing insecure=True for Ubiquiti cloud host api.ui.com.")
+        if insecure and is_ubiquiti_cloud_host(self.base_url):
+            raise InvalidTargetError("Refusing insecure=True for Ubiquiti cloud hosts (*.ui.com / ui.com).")
         if channel not in ("v1", "ea"):
             raise InvalidTargetError(f"Unsupported API channel '{channel}'; expected 'v1' or 'ea'.")
         if auth_scheme not in ("x-api-key", "bearer"):
@@ -322,9 +370,7 @@ class UniFiClient:
         return (self._api_key,) if self._api_key else ()
 
     def _build_url(self, path: str, params: Mapping[str, Any] | None = None) -> str:
-        norm_path = path if path.startswith("/") else f"/{path}"
-        if "?" in norm_path or "#" in norm_path:
-            raise InvalidTargetError("API path must not contain query strings or fragments; pass params instead.")
+        norm_path = validate_api_path(path)
         url = f"{self.base_url}{norm_path}"
         if params:
             filtered: list[tuple[str, str]] = []
@@ -357,7 +403,7 @@ class UniFiClient:
     ) -> Any:
         """Execute an API request with read-only enforcement, retries, and redaction."""
         verb = method.upper()
-        norm_path = path if path.startswith("/") else f"/{path}"
+        norm_path = validate_api_path(path)
         if not self.allow_writes and not is_read_only_request(verb, norm_path):
             raise ReadOnlyViolationError(
                 f"Blocked {verb} {norm_path}: client is in read-only mode (pass --allow-writes to override)."
