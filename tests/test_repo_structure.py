@@ -282,7 +282,7 @@ class TestRepoStructure(unittest.TestCase):
         for path in ROOT.rglob("*"):
             if not path.is_file():
                 continue
-            if any(part in {".git", "__pycache__", ".venv", "audits", "exports"} for part in path.parts):
+            if any(part in {".git", "__pycache__", ".venv", "exports"} for part in path.parts):
                 continue
             if path.suffix.lower() in {".png", ".jpg", ".webp", ".pdf", ".bat", ".cmd"}:
                 continue
