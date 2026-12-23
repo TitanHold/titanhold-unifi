@@ -11,6 +11,37 @@ if ([int][Net.ServicePointManager]::SecurityProtocol -ne 0) {
     }
 }
 
+function Assert-UniFiHttpsUrl {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$Label
+    )
+    if ($Url -match '[\x00-\x1F\x7F]') {
+        throw "Invalid ${Label}: control characters are not allowed."
+    }
+    $trimmed = $Url.Trim()
+    if ($trimmed -match '[?#]' -or $trimmed -match '\s') {
+        throw "Invalid ${Label}: base URL must not contain query strings, fragments, or whitespace."
+    }
+    $parsed = $null
+    if (-not [Uri]::TryCreate($trimmed, [UriKind]::Absolute, [ref]$parsed)) {
+        throw "Invalid ${Label}: expected an absolute https:// URL."
+    }
+    if ($parsed.Scheme -ne 'https') {
+        throw "Invalid ${Label}: refusing non-HTTPS scheme '$($parsed.Scheme)'."
+    }
+    if (-not $parsed.Host) {
+        throw "Invalid ${Label}: hostname is missing."
+    }
+    if ($parsed.UserInfo) {
+        throw "Invalid ${Label}: URL must not contain embedded credentials."
+    }
+    if ($parsed.Query -or $parsed.Fragment) {
+        throw "Invalid ${Label}: base URL must not contain query strings or fragments."
+    }
+    return $trimmed.TrimEnd('/')
+}
+
 function Assert-UniFiIdentifier {
     param(
         [Parameter(Mandatory = $true)][string]$Value,
@@ -85,10 +116,14 @@ function Invoke-UniFiSiteManagerGet {
         [string]$BaseUrl = 'https://api.ui.com',
         [int]$TimeoutSec = 25
     )
+    $safeBase = Assert-UniFiHttpsUrl -Url $BaseUrl -Label 'BaseUrl'
+    if ($Path -match '[\x00-\x1F\x7F]') {
+        throw 'Invalid Path: control characters are not allowed.'
+    }
     $cleanPath = if ($Path.StartsWith('/')) { $Path } else { "/$Path" }
-    $uri = "$($BaseUrl.TrimEnd('/'))$cleanPath"
+    $uri = "$safeBase$cleanPath"
     $headers = Get-UniFiHeaders
-    return Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -TimeoutSec $TimeoutSec
+    return Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -MaximumRedirection 0 -TimeoutSec $TimeoutSec
 }
 
 function Get-UniFiWhoAmI {
@@ -143,12 +178,13 @@ function Get-UniFiLocalNetworkSites {
     if (-not $ConsoleUrl -or -not $LocalApiKey) {
         throw 'Set UNIFI_CONSOLE_URL (e.g. https://192.168.1.1) and UNIFI_LOCAL_API_KEY.'
     }
+    $safeConsole = Assert-UniFiHttpsUrl -Url $ConsoleUrl -Label 'ConsoleUrl'
     $headers = @{
         'Accept'    = 'application/json'
         'X-API-Key' = $LocalApiKey
     }
-    $uri = "$($ConsoleUrl.TrimEnd('/'))/proxy/network/integration/v1/sites"
-    return Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -TimeoutSec 15
+    $uri = "$safeConsole/proxy/network/integration/v1/sites"
+    return Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -MaximumRedirection 0 -TimeoutSec 15
 }
 
 function Get-UniFiAccessDoors {
@@ -159,12 +195,13 @@ function Get-UniFiAccessDoors {
     if (-not $AccessUrl -or -not $AccessToken) {
         throw 'Set UNIFI_ACCESS_URL (e.g. https://<console-ip>:12445) and UNIFI_ACCESS_TOKEN.'
     }
+    $safeAccess = Assert-UniFiHttpsUrl -Url $AccessUrl -Label 'AccessUrl'
     $headers = @{
         'Accept'        = 'application/json'
         'Authorization' = "Bearer $AccessToken"
     }
-    $uri = "$($AccessUrl.TrimEnd('/'))/api/v1/developer/doors"
-    return Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -TimeoutSec 15
+    $uri = "$safeAccess/api/v1/developer/doors"
+    return Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -MaximumRedirection 0 -TimeoutSec 15
 }
 
 function Get-UniFiInnerSpaceFloorPlans {
@@ -177,18 +214,24 @@ function Invoke-UniFiLegacyGet {
         [Parameter(Mandatory = $true)][string]$SubPath,
         [string]$ConsoleUrl = $env:UNIFI_CONSOLE_URL,
         [string]$Site = $(if ($env:UNIFI_LEGACY_SITE) { $env:UNIFI_LEGACY_SITE } else { 'default' }),
-        [string]$Username = $env:UNIFI_LEGACY_USER,
-        [string]$Password = $env:UNIFI_LEGACY_PASS
+        [PSCredential]$Credential
     )
-    if (-not $ConsoleUrl -or -not $Username -or -not $Password) {
-        throw 'Set UNIFI_CONSOLE_URL, UNIFI_LEGACY_USER, and UNIFI_LEGACY_PASS.'
+    if ($Credential) {
+        $legacyUser = $Credential.UserName
+        $legacyPass = $Credential.GetNetworkCredential().Password
+    } else {
+        $legacyUser = $env:UNIFI_LEGACY_USER
+        $legacyPass = $env:UNIFI_LEGACY_PASS
     }
+    if (-not $ConsoleUrl -or -not $legacyUser -or -not $legacyPass) {
+        throw 'Set UNIFI_CONSOLE_URL and pass -Credential (or set UNIFI_LEGACY_USER and UNIFI_LEGACY_PASS).'
+    }
+    $safeConsole = Assert-UniFiHttpsUrl -Url $ConsoleUrl -Label 'ConsoleUrl'
     $safeSite = Assert-UniFiIdentifier -Value $Site -Label 'Site'
     $cleanSub = ConvertTo-UniFiSafeSubPath -SubPath $SubPath
-    $base = $ConsoleUrl.TrimEnd('/')
-    $loginBody = @{ username = $Username; password = $Password } | ConvertTo-Json -Compress
+    $loginBody = @{ username = $legacyUser; password = $legacyPass } | ConvertTo-Json -Compress
     $session = $null
-    $loginResp = Invoke-WebRequest -Method Post -Uri "$base/api/auth/login" -ContentType 'application/json' -Body $loginBody -SessionVariable session -UseBasicParsing -TimeoutSec 15
+    $loginResp = Invoke-WebRequest -Method Post -Uri "$safeConsole/api/auth/login" -ContentType 'application/json' -Body $loginBody -SessionVariable session -UseBasicParsing -MaximumRedirection 0 -TimeoutSec 15
     $rawCsrf = $loginResp.Headers['X-CSRF-Token']
     $headers = @{ 'Accept' = 'application/json' }
     if ($rawCsrf) {
@@ -197,5 +240,5 @@ function Invoke-UniFiLegacyGet {
             $headers['X-CSRF-Token'] = [string]$csrfList[-1]
         }
     }
-    return Invoke-RestMethod -Method Get -Uri "$base/proxy/network/api/s/$safeSite/$cleanSub" -WebSession $session -Headers $headers -TimeoutSec 15
+    return Invoke-RestMethod -Method Get -Uri "$safeConsole/proxy/network/api/s/$safeSite/$cleanSub" -WebSession $session -Headers $headers -MaximumRedirection 0 -TimeoutSec 15
 }

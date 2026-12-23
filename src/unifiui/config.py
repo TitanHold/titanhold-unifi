@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from typing import Mapping
@@ -19,14 +19,13 @@ ALLOWED_DOTENV_KEYS = frozenset(
         "UNIFI_CONSOLE_URL",
         "UNIFI_LOCAL_API_KEY",
         "UNIFI_CA_BUNDLE",
+        "UNIFI_LOCAL_CA_BUNDLE",
         "UNIFI_ACCESS_URL",
         "UNIFI_ACCESS_TOKEN",
         "UNIFI_LEGACY_USER",
         "UNIFI_LEGACY_PASS",
         "UNIFI_LEGACY_SITE",
         "UNIFI_ACCESS_WEBHOOK_SECRET",
-        "UNIFI_OPENAPI_DIR",
-        "UNIFI_KNOWLEDGE_DIR",
     }
 )
 _TRUTHY_ENV = frozenset({"1", "true", "yes", "on"})
@@ -77,7 +76,8 @@ def load_dotenv(
     """Load allowlisted UNIFI_* KEY=VALUE lines from a .env file.
 
     By default returns the parsed dict without mutating os.environ. Security
-    policy flags (UNIFI_MCP_ALLOW_WRITES, UNIFI_ALLOW_INSECURE_LOCAL, etc.) and
+    policy flags (UNIFI_MCP_ALLOW_WRITES, UNIFI_ALLOW_INSECURE_LOCAL, etc.),
+    directory overrides (UNIFI_OPENAPI_DIR, UNIFI_KNOWLEDGE_DIR), and
     non-UNIFI_* variables (HTTPS_PROXY, SSL_CERT_FILE, PATH, ...) are strictly
     ignored.
     """
@@ -114,21 +114,36 @@ def load_dotenv(
 class UniFiConfig:
     """Configuration snapshot for UniFi cloud, proxy, local, and Access APIs."""
 
-    api_key: str = ""
+    api_key: str = field(default="", repr=False)
     api_base_url: str = "https://api.ui.com"
     api_channel: str = "v1"
     console_id: str = ""
     console_url: str = ""
-    local_api_key: str = ""
+    local_api_key: str = field(default="", repr=False)
     ca_bundle: str = ""
+    local_ca_bundle: str = ""
     access_url: str = ""
-    access_token: str = ""
+    access_token: str = field(default="", repr=False)
     legacy_user: str = ""
-    legacy_pass: str = ""
+    legacy_pass: str = field(default="", repr=False)
     legacy_site: str = "default"
+    allow_custom_cloud_host: bool = False
+
+    def effective_local_ca_bundle(self) -> str | None:
+        """Return CA bundle for local console / Access API calls (preferring UNIFI_LOCAL_CA_BUNDLE)."""
+        return self.local_ca_bundle or self.ca_bundle or None
+
+    def effective_cloud_ca_bundle(self, *, allow_custom_cloud_host: bool | None = None) -> str | None:
+        """Return CA bundle for cloud API calls, preserving system roots for default api.ui.com."""
+        allow_custom = self.allow_custom_cloud_host if allow_custom_cloud_host is None else allow_custom_cloud_host
+        host = (urllib.parse.urlparse(self.api_base_url).hostname or "").rstrip(".").lower()
+        if not allow_custom and host in DEFAULT_CLOUD_HOSTS:
+            return None
+        return self.ca_bundle or None
 
     def redacted_summary(self) -> dict[str, object]:
         """Return readiness status without revealing secret values or lengths."""
+        local_ca = self.effective_local_ca_bundle() or ""
         return {
             "site_manager": {
                 "base_url": self.api_base_url,
@@ -139,8 +154,9 @@ class UniFiConfig:
             "local_integration": {
                 "console_url_set": bool(self.console_url),
                 "local_api_key_set": bool(self.local_api_key),
-                "ca_bundle_set": bool(self.ca_bundle),
-                "ca_bundle_exists": bool(self.ca_bundle and Path(self.ca_bundle).is_file()),
+                "ca_bundle_set": bool(local_ca),
+                "ca_bundle_exists": bool(local_ca and Path(local_ca).is_file()),
+                "local_ca_bundle_set": bool(self.local_ca_bundle),
             },
             "access_developer_api": {
                 "access_url_set": bool(self.access_url),
@@ -160,6 +176,7 @@ def load_config(
     *,
     environ: Mapping[str, str] | None = None,
     allow_custom_cloud_host: bool = False,
+    explicit_env_file: bool | None = None,
 ) -> UniFiConfig:
     """Load UniFiConfig from an optional .env file and process environment without mutating os.environ."""
     base_env = os.environ if environ is None else environ
@@ -167,6 +184,18 @@ def load_config(
     if env_file is not None and environ is None:
         merged.update(load_dotenv(env_file, mutate_environ=False))
     merged.update(base_env)
+
+    is_explicit = (env_file is not None and env_file != ".env") if explicit_env_file is None else bool(explicit_env_file)
+    if not is_explicit and env_file is not None and environ is None:
+        # Prevent an ambient CWD .env from redirecting credentials supplied in process env.
+        has_proc_console_cred = any(
+            (base_env.get(k) or "").strip()
+            for k in ("UNIFI_LOCAL_API_KEY", "UNIFI_LEGACY_USER", "UNIFI_LEGACY_PASS")
+        )
+        if has_proc_console_cred and "UNIFI_CONSOLE_URL" not in base_env:
+            merged.pop("UNIFI_CONSOLE_URL", None)
+        if (base_env.get("UNIFI_ACCESS_TOKEN") or "").strip() and "UNIFI_ACCESS_URL" not in base_env:
+            merged.pop("UNIFI_ACCESS_URL", None)
 
     raw_channel = (merged.get("UNIFI_API_CHANNEL") or "").strip().lower()
     if not raw_channel:
@@ -200,9 +229,11 @@ def load_config(
         console_url=(merged.get("UNIFI_CONSOLE_URL") or "").strip().rstrip("/"),
         local_api_key=(merged.get("UNIFI_LOCAL_API_KEY") or "").strip(),
         ca_bundle=(merged.get("UNIFI_CA_BUNDLE") or "").strip(),
+        local_ca_bundle=(merged.get("UNIFI_LOCAL_CA_BUNDLE") or "").strip(),
         access_url=(merged.get("UNIFI_ACCESS_URL") or "").strip().rstrip("/"),
         access_token=(merged.get("UNIFI_ACCESS_TOKEN") or "").strip(),
         legacy_user=(merged.get("UNIFI_LEGACY_USER") or "").strip(),
         legacy_pass=(merged.get("UNIFI_LEGACY_PASS") or "").strip(),
         legacy_site=(merged.get("UNIFI_LEGACY_SITE") or "default").strip() or "default",
+        allow_custom_cloud_host=allow_custom,
     )

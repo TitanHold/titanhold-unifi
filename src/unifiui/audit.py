@@ -32,6 +32,25 @@ def _finite_number(val: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _bounded_number(val: Any, min_val: float | None = None, max_val: float | None = None) -> float | None:
+    """Return finite float within optional [min_val, max_val] bounds, rejecting bool/NaN/Inf."""
+    num = _finite_number(val)
+    if num is None:
+        return None
+    if min_val is not None and num < min_val:
+        return None
+    if max_val is not None and num > max_val:
+        return None
+    return num
+
+
+_WAN_METRIC_SPECS: tuple[tuple[str, float | None, float | None], ...] = (
+    ("avgLatency", 0.0, None),
+    ("packetLoss", 0.0, 100.0),
+    ("uptime", 0.0, 100.0),
+)
+
+
 def _parse_version_tuple(raw: Any) -> tuple[int, int, int] | None:
     if not isinstance(raw, str):
         return None
@@ -87,9 +106,11 @@ def audit_inventory(
             detail="No hosts reported; connectivity and firmware status could not be assessed.",
         )
 
+    offline_host_ids: list[str] = []
     for host in hosts:
         reported = host.get("reportedState") if isinstance(host.get("reportedState"), dict) else {}
-        host_id = str(_first_defined(host.get("id")) or "unknown-host")
+        raw_host_id = _first_defined(host.get("id"))
+        host_id = str(raw_host_id or "unknown-host")
         name = str(_first_defined(reported.get("name"), host.get("name")) or host_id)
         label = f"{name} ({host_id})" if name != host_id else host_id
 
@@ -99,6 +120,8 @@ def audit_inventory(
             _add_finding(findings, scope="host", target=label, check="connectivity", status="healthy", detail=f"Reported state: {state}.")
         elif state in ("disconnected", "offline", "down"):
             _add_finding(findings, scope="host", target=label, check="connectivity", status="critical", detail=f"Reported state: {state}.")
+            if raw_host_id is not None and str(raw_host_id) not in offline_host_ids:
+                offline_host_ids.append(str(raw_host_id))
         else:
             _add_finding(
                 findings,
@@ -152,12 +175,26 @@ def audit_inventory(
     device_count = 0
     offline_devices = 0
     unknown_device_states = 0
+    has_host_ids = False
+    host_ids_with_devices: set[str] = set()
+    explicit_empty_offline_hosts: set[str] = set()
+    offline_host_id_set = set(offline_host_ids)
     for entry in devices:
+        entry_host_id: str | None = None
+        if isinstance(entry, dict) and _first_defined(entry.get("hostId")) is not None:
+            entry_host_id = str(entry.get("hostId"))
+            has_host_ids = True
         nested = entry.get("devices") if isinstance(entry, dict) and isinstance(entry.get("devices"), list) else [entry]
+        valid_in_group = 0
         for dev in nested:
             if not isinstance(dev, dict):
                 continue
+            valid_in_group += 1
             device_count += 1
+            dev_host_id = _first_defined(dev.get("hostId"), entry_host_id)
+            if dev_host_id is not None:
+                has_host_ids = True
+                host_ids_with_devices.add(str(dev_host_id))
             raw_ds = _first_defined(dev.get("status"), dev.get("state"))
             ds = "" if isinstance(raw_ds, bool) or raw_ds is None else str(raw_ds).strip().lower()
             if ds in ("online", "connected", "up", "1"):
@@ -166,6 +203,13 @@ def audit_inventory(
                 offline_devices += 1
             else:
                 unknown_device_states += 1
+        if entry_host_id is not None and valid_in_group == 0 and entry_host_id in offline_host_id_set:
+            explicit_empty_offline_hosts.add(entry_host_id)
+
+    unaccounted_offline_hosts = sorted(
+        explicit_empty_offline_hosts
+        | ({hid for hid in offline_host_ids if hid not in host_ids_with_devices} if has_host_ids else set())
+    )
 
     if device_count == 0:
         _add_finding(
@@ -177,22 +221,44 @@ def audit_inventory(
             detail="No devices reported in inventory snapshot.",
         )
     elif offline_devices > 0:
+        extra = (
+            f"; offline host(s) with no reported devices: {', '.join(unaccounted_offline_hosts)}"
+            if unaccounted_offline_hosts
+            else ""
+        )
         _add_finding(
             findings,
             scope="fleet",
             target="devices",
             check="device_inventory",
             status="critical",
-            detail=f"{offline_devices} of {device_count} device(s) offline ({unknown_device_states} unknown).",
+            detail=f"{offline_devices} of {device_count} device(s) offline ({unknown_device_states} unknown){extra}.",
         )
     elif unknown_device_states > 0:
+        extra = (
+            f"; offline host(s) with no reported devices: {', '.join(unaccounted_offline_hosts)}"
+            if unaccounted_offline_hosts
+            else ""
+        )
         _add_finding(
             findings,
             scope="fleet",
             target="devices",
             check="device_inventory",
             status="unknown",
-            detail=f"{unknown_device_states} of {device_count} device(s) have unknown status.",
+            detail=f"{unknown_device_states} of {device_count} device(s) have unknown status{extra}.",
+        )
+    elif unaccounted_offline_hosts:
+        _add_finding(
+            findings,
+            scope="fleet",
+            target="devices",
+            check="device_inventory",
+            status="unknown",
+            detail=(
+                f"All {device_count} reported device(s) online, but offline host(s) "
+                f"{', '.join(unaccounted_offline_hosts)} have no reported device entries to verify."
+            ),
         )
     else:
         _add_finding(
@@ -229,9 +295,8 @@ def audit_inventory(
         for idx, entry in enumerate(entries, start=1):
             target = str(_first_defined(entry.get("siteId"), entry.get("hostId")) or f"entry-{idx}")
             periods = entry.get("periods") if isinstance(entry.get("periods"), list) else []
-            lats: list[float] = []
-            losses: list[float] = []
-            uptimes: list[float] = []
+            buckets: dict[str, list[float]] = {k: [] for k, _, _ in _WAN_METRIC_SPECS}
+            missing_keys: set[str] = set()
             invalid_samples = 0
             for p in periods:
                 if not isinstance(p, dict):
@@ -242,23 +307,36 @@ def audit_inventory(
                 if not isinstance(wan, dict):
                     invalid_samples += 1
                     continue
-                for key, bucket in (("avgLatency", lats), ("packetLoss", losses), ("uptime", uptimes)):
-                    if key in wan and wan[key] is not None:
-                        num = _finite_number(wan[key])
-                        if num is None:
-                            invalid_samples += 1
-                        else:
-                            bucket.append(num)
+                for key, min_val, max_val in _WAN_METRIC_SPECS:
+                    if key not in wan or wan[key] is None:
+                        missing_keys.add(key)
+                        continue
+                    num = _bounded_number(wan[key], min_val, max_val)
+                    if num is None:
+                        invalid_samples += 1
+                    else:
+                        buckets[key].append(num)
+            lats = buckets["avgLatency"]
+            losses = buckets["packetLoss"]
+            uptimes = buckets["uptime"]
             if not lats and not losses and not uptimes:
+                reason = (
+                    f"No valid in-range WAN samples in periods (invalidSamples={invalid_samples})."
+                    if invalid_samples > 0
+                    else "No valid finite numeric WAN samples in periods."
+                )
                 _add_finding(
                     findings,
                     scope="wan",
                     target=target,
                     check="wan_telemetry",
                     status="unknown",
-                    detail="No valid finite numeric WAN samples in periods.",
+                    detail=reason,
                 )
                 continue
+            for key, _, _ in _WAN_METRIC_SPECS:
+                if not buckets[key]:
+                    missing_keys.add(key)
             issues: list[str] = []
             severity = "healthy"
             if losses and (sum(losses) / len(losses)) >= 1.0:
@@ -272,6 +350,10 @@ def audit_inventory(
                 issues.append(f"avgLatency={sum(lats)/len(lats):.1f}ms")
                 if severity == "healthy":
                     severity = "warning"
+            if missing_keys:
+                issues.append("missingMetrics=" + ",".join(sorted(missing_keys)))
+                if severity == "healthy":
+                    severity = "unknown"
             if invalid_samples > 0:
                 issues.append(f"invalidSamples={invalid_samples}")
                 if severity == "healthy":
@@ -279,7 +361,7 @@ def audit_inventory(
             if severity == "healthy":
                 detail = f"Healthy WAN metrics across {len(periods)} period(s)."
             elif severity == "unknown":
-                detail = "WAN metrics incomplete or non-finite: " + ", ".join(issues)
+                detail = "WAN metrics incomplete or out-of-range: " + ", ".join(issues)
             else:
                 detail = "Thresholds exceeded: " + ", ".join(issues)
             _add_finding(findings, scope="wan", target=target, check="wan_telemetry", status=severity, detail=detail)

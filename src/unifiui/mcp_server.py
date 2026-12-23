@@ -35,12 +35,13 @@ from .client import (
     UniFiClient,
     UniFiError,
     is_read_only_request,
+    redact_payload,
     redact_secret,
     validate_api_path,
     validate_identifier,
     validate_proxy_subpath,
 )
-from .config import UniFiConfig, load_config, load_dotenv
+from .config import UniFiConfig, load_config
 from .openapi import _resolve_local_ref, extract_endpoints, load_openapi_spec, search_openapi_spec
 
 SERVER_NAME = "unifi-ui-mcp"
@@ -177,6 +178,14 @@ class UniFiMCPServer:
     use_env_proxies: bool = False
     transport_factory: Callable[[str], Transport | None] | None = None
     negotiated_protocol_version: str = DEFAULT_PROTOCOL_VERSION
+
+    def __repr__(self) -> str:
+        return (
+            f"UniFiMCPServer(openapi_dir={self.openapi_dir!r}, "
+            f"knowledge_dir={self.knowledge_dir!r}, "
+            f"allow_writes_env={self.allow_writes_env!r}, "
+            f"allow_insecure_local={self.allow_insecure_local!r})"
+        )
 
     def _all_secrets(self) -> tuple[str, ...]:
         vals = (
@@ -342,7 +351,7 @@ class UniFiMCPServer:
     def execute(self, args: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
         """Public redacted execute entrypoint shared by MCP unifi_execute and CLI unifi_request.py."""
         payload, is_err = self._run_execute(args)
-        return _redact_value(payload, self._all_secrets()), is_err
+        return redact_payload(payload, self._all_secrets()), is_err
 
     def _run_search(self, args: Mapping[str, Any]) -> tuple[dict[str, Any], bool]:
         bad = self._reject_unknown_args(
@@ -569,7 +578,9 @@ class UniFiMCPServer:
                     base_url=self.config.api_base_url,
                     channel=self.config.api_channel,
                     allow_writes=effective_allow_writes,
-                    ca_bundle=self.config.ca_bundle or None,
+                    ca_bundle=self.config.effective_cloud_ca_bundle(
+                        allow_custom_cloud_host=self.allow_custom_cloud_host
+                    ),
                     timeout_seconds=timeout_s,
                     use_env_proxies=self.use_env_proxies,
                     transport=self._get_transport(surface),
@@ -610,7 +621,9 @@ class UniFiMCPServer:
                     base_url=self.config.api_base_url,
                     channel=self.config.api_channel,
                     allow_writes=effective_allow_writes,
-                    ca_bundle=self.config.ca_bundle or None,
+                    ca_bundle=self.config.effective_cloud_ca_bundle(
+                        allow_custom_cloud_host=self.allow_custom_cloud_host
+                    ),
                     timeout_seconds=clamped_timeout,
                     use_env_proxies=self.use_env_proxies,
                     transport=self._get_transport(surface),
@@ -651,7 +664,7 @@ class UniFiMCPServer:
                     api_key=self.config.local_api_key,
                     base_url=self.config.console_url,
                     allow_writes=effective_allow_writes,
-                    ca_bundle=self.config.ca_bundle or None,
+                    ca_bundle=self.config.effective_local_ca_bundle(),
                     insecure=self.allow_insecure_local,
                     timeout_seconds=timeout_s,
                     use_env_proxies=self.use_env_proxies,
@@ -681,7 +694,7 @@ class UniFiMCPServer:
                 base_url=self.config.access_url,
                 auth_scheme="bearer",
                 allow_writes=effective_allow_writes,
-                ca_bundle=self.config.ca_bundle or None,
+                ca_bundle=self.config.effective_local_ca_bundle(),
                 insecure=self.allow_insecure_local,
                 timeout_seconds=timeout_s,
                 use_env_proxies=self.use_env_proxies,
@@ -746,6 +759,7 @@ class UniFiMCPServer:
             payload, is_error = self._run_search(args)
         elif name == "unifi_execute":
             payload, is_error = self._run_execute(args)
+            payload = redact_payload(payload, self._all_secrets())
         else:
             return {
                 "content": [{"type": "text", "text": json.dumps({"status": "error", "error": f"Unknown tool: {name}"})}],
@@ -905,17 +919,18 @@ def build_server_from_env(
     openapi_dir: str | Path | None = None,
     knowledge_dir: str | Path | None = None,
     environ: Mapping[str, str] | None = None,
+    explicit_env_file: bool | None = None,
 ) -> UniFiMCPServer:
     root = _default_repo_root()
     base_env = os.environ if environ is None else environ
-    merged: dict[str, str] = {}
-    if env_file is not None and environ is None:
-        merged.update(load_dotenv(env_file, mutate_environ=False))
-    merged.update(base_env)
-    cfg = load_config(env_file=None, environ=merged)
-    spec_dir = Path(openapi_dir or merged.get("UNIFI_OPENAPI_DIR") or (root / "exports" / "openapi"))
-    kb_dir = Path(knowledge_dir or merged.get("UNIFI_KNOWLEDGE_DIR") or (root / "knowledge"))
-    # Security policy flags come strictly from process environment, never .env files.
+    cfg = load_config(
+        env_file=env_file,
+        environ=environ,
+        explicit_env_file=explicit_env_file,
+    )
+    # Directory overrides and security policy flags come strictly from explicit args or process env, never .env files.
+    spec_dir = Path(openapi_dir or base_env.get("UNIFI_OPENAPI_DIR") or (root / "exports" / "openapi"))
+    kb_dir = Path(knowledge_dir or base_env.get("UNIFI_KNOWLEDGE_DIR") or (root / "knowledge"))
     return UniFiMCPServer(
         config=cfg,
         openapi_dir=spec_dir,

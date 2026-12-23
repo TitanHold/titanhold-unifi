@@ -346,11 +346,39 @@ class TestMCPServer(unittest.TestCase):
             body_u = json.loads(res_u["content"][0]["text"])
             self.assertTrue(body_u.get("spec_errors"))
 
-        # Missing ca_bundle yields redacted status=unknown instead of crashing
-        srv_ca = self._make_server(cfg=UniFiConfig(api_key="k-ca", ca_bundle="Z:/does/not/exist.pem"))
-        r_ca = srv_ca.call_tool("unifi_execute", {"surface": "site_manager", "path": "/v1/whoami"})
+        # Missing ca_bundle on local_integration yields redacted status=unknown instead of crashing
+        srv_ca = self._make_server(
+            cfg=UniFiConfig(
+                console_url="https://127.0.0.1",
+                local_api_key="k-ca",
+                ca_bundle="Z:/does/not/exist.pem",
+            )
+        )
+        r_ca = srv_ca.call_tool(
+            "unifi_execute",
+            {"surface": "local_integration", "app": "network", "path": "sites"},
+        )
         self.assertTrue(r_ca["isError"])
         self.assertEqual(json.loads(r_ca["content"][0]["text"])["status"], "unknown")
+
+        # Default api.ui.com cloud client must NOT receive local UNIFI_CA_BUNDLE when allow_custom_cloud_host=False
+        captured_ca: list[str | None] = []
+        from unifiui import mcp_server as mcp_mod
+
+        orig_client = mcp_mod.UniFiClient
+
+        def _spy_client(*args, **kwargs):
+            captured_ca.append(kwargs.get("ca_bundle"))
+            return orig_client(*args, **kwargs)
+
+        srv_cloud_ca = self._make_server(
+            cfg=UniFiConfig(api_key="k-cloud", ca_bundle="Z:/local-only-ca.pem"),
+            transport=_StubTransport([_ok_json({"data": {"user": "ok"}})]),
+        )
+        with mock.patch.object(mcp_mod, "UniFiClient", side_effect=_spy_client):
+            r_cloud = srv_cloud_ca.call_tool("unifi_execute", {"surface": "site_manager", "path": "/v1/whoami"})
+        self.assertFalse(r_cloud["isError"])
+        self.assertEqual(captured_ca, [None])
 
         # Subprocess stdio test with PYTHONUTF8 stripped and cp1252 encoding querying Unicode lines
         env = dict(os.environ)
@@ -375,6 +403,59 @@ class TestMCPServer(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr.decode("utf-8", errors="replace"))
         parsed = json.loads(proc.stdout.decode("utf-8").splitlines()[0])
         self.assertFalse(parsed["result"]["isError"])
+
+    def test_repr_and_sensitive_response_key_scrubbing(self) -> None:
+        from unifiui.mcp_server import build_server_from_env
+
+        cfg = UniFiConfig(
+            api_key="api-sec-111",
+            local_api_key="loc-sec-222",
+            access_token="acc-sec-333",
+            legacy_pass="leg-sec-444",
+            console_url="https://127.0.0.1:8443",
+        )
+        sensitive_body = {
+            "ssid": "Corp",
+            "x_passphrase": "wifi-password-1",
+            "nested": {
+                "wpa_psk": "psk-2",
+                "Set-Cookie": "TOKEN=abc",
+                "X-CSRF-Token": "csrf-xyz",
+                "x_ssh_keys": ["ssh-ed25519 SECRET"],
+                "private_key": "pem-data",
+                "authorization": "Bearer secret",
+            },
+        }
+        tx = _StubTransport([_ok_json(sensitive_body), _ok_json(sensitive_body)])
+        srv = self._make_server(cfg=cfg, transport=tx)
+        for sec in ("api-sec-111", "loc-sec-222", "acc-sec-333", "leg-sec-444"):
+            self.assertNotIn(sec, repr(srv))
+
+        res = srv.call_tool("unifi_execute", {"surface": "local_integration", "app": "network", "path": "wifis"})
+        self.assertFalse(res["isError"])
+        text = res["content"][0]["text"]
+        for leaked in ("wifi-password-1", "psk-2", "TOKEN=abc", "csrf-xyz", "ssh-ed25519 SECRET", "pem-data", "Bearer secret"):
+            self.assertNotIn(leaked, text)
+        self.assertIn("Corp", text)
+
+        exec_payload, exec_err = srv.execute({"surface": "local_integration", "app": "network", "path": "wifis"})
+        self.assertFalse(exec_err)
+        self.assertEqual(exec_payload["data"]["x_passphrase"], "[REDACTED]")
+
+        # build_server_from_env ignores UNIFI_OPENAPI_DIR / UNIFI_KNOWLEDGE_DIR inside explicit .env
+        with tempfile.TemporaryDirectory() as tmp:
+            env_f = Path(tmp) / "test.env"
+            env_f.write_text(
+                f"UNIFI_OPENAPI_DIR={tmp}/evil-oa\nUNIFI_KNOWLEDGE_DIR={tmp}/evil-kb\n",
+                encoding="utf-8",
+            )
+            import os
+            from unittest import mock
+
+            with mock.patch.dict(os.environ, {}, clear=True):
+                srv2 = build_server_from_env(env_file=env_f)
+                self.assertNotEqual(srv2.openapi_dir, Path(tmp) / "evil-oa")
+                self.assertNotEqual(srv2.knowledge_dir, Path(tmp) / "evil-kb")
 
 
 if __name__ == "__main__":

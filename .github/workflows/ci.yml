@@ -97,7 +97,7 @@ jobs:
           }
           $ok = ConvertTo-UniFiSafeSubPath -SubPath 'assets/floor..plan.png'
           if ($ok -ne 'assets/floor..plan.png') { throw "Valid double-dot filename rejected: $ok" }
-          foreach ($bad in @('%2e%2e/legacy', '../legacy', 'a//b', 'a\b', 'a?b', "a`rb")) {
+          foreach ($bad in @('%2e%2e/legacy', '%252e%252e/legacy', '../legacy', 'a//b', 'a\b', 'a?b', "a`rb")) {
             $threw = $false
             try { [void](ConvertTo-UniFiSafeSubPath -SubPath $bad) } catch { $threw = $true }
             if (-not $threw) { throw "Expected ConvertTo-UniFiSafeSubPath to reject: $bad" }
@@ -107,4 +107,27 @@ jobs:
             try { [void](Assert-UniFiIdentifier -Value $badId -Label 'ConsoleId') } catch { $threw = $true }
             if (-not $threw) { throw "Expected Assert-UniFiIdentifier to reject: $badId" }
           }
+          $okUrl = Assert-UniFiHttpsUrl -Url 'https://192.168.1.1:8443/' -Label 'ConsoleUrl'
+          if ($okUrl -ne 'https://192.168.1.1:8443') { throw "Unexpected normalized URL: $okUrl" }
+          foreach ($badUrl in @('http://192.168.1.1', 'https://user:pass@192.168.1.1', 'https://192.168.1.1?a=1', 'https://192.168.1.1#f', "https://192.168.1.1`r`n")) {
+            $threw = $false
+            try { [void](Assert-UniFiHttpsUrl -Url $badUrl -Label 'ConsoleUrl') } catch { $threw = $true }
+            if (-not $threw) { throw "Expected Assert-UniFiHttpsUrl to reject: $badUrl" }
+          }
           Write-Output 'PS1_PARSE_AND_RUNTIME_OK'
+      - name: Run PSScriptAnalyzer under Windows PowerShell 5.1
+        shell: powershell
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Repository PSGallery -Force -Confirm:$false -ErrorAction Stop
+          }
+          Import-Module PSScriptAnalyzer -ErrorAction Stop
+          Invoke-ScriptAnalyzer -Path ./scripts/snippets/powershell.ps1 -Settings ./PSScriptAnalyzerSettings.psd1 -EnableExit
+      - name: Run PSScriptAnalyzer under PowerShell 7+ (pwsh)
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Repository PSGallery -Force -Confirm:$false -ErrorAction Stop
+          }
+          Import-Module PSScriptAnalyzer -ErrorAction Stop
+          Invoke-ScriptAnalyzer -Path ./scripts/snippets/powershell.ps1 -Settings ./PSScriptAnalyzerSettings.psd1 -EnableExit

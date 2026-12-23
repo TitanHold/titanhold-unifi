@@ -178,6 +178,30 @@ class TestCliAndScripts(unittest.TestCase):
             self.assertEqual(rc_wh, 0)
             self.assertTrue(json.loads(wh_buf.getvalue())["valid"])
 
+            # P1-5: negative --tolerance raises UniFiError cleanly instead of raw ValueError
+            with self.assertRaises(UniFiError):
+                run_webhook_verify(
+                    ["--env-file", str(env_p), "--body-file", str(body_p), "--signature", sig, "--tolerance", "-1"]
+                )
+
+            # P1-4: CLI JSON outputs scrub sensitive response keys
+            sens_p = Path(tmp) / "sens.json"
+            sens_p.write_text(
+                json.dumps({"name": "HQ", "x_passphrase": "wifi-leak-val", "Set-Cookie": "sid=cookie-leak"}),
+                encoding="utf-8",
+            )
+            from unifiui.cli import run_connector_proxy
+
+            proxy_buf = io.StringIO()
+            with redirect_stdout(proxy_buf):
+                self.assertEqual(
+                    run_connector_proxy(["--app", "network", "--path", "info", "--offline-fixture", str(sens_p)]),
+                    0,
+                )
+            self.assertNotIn("wifi-leak-val", proxy_buf.getvalue())
+            self.assertNotIn("cookie-leak", proxy_buf.getvalue())
+            self.assertIn("[REDACTED]", proxy_buf.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

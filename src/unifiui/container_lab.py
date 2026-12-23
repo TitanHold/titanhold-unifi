@@ -22,6 +22,7 @@ from .client import (
     UniFiAPIError,
     UniFiClient,
     UniFiError,
+    is_allowed_insecure_local_host,
     is_ubiquiti_cloud_host,
     redact_secret,
     validate_https_url,
@@ -30,10 +31,37 @@ from .client import (
 _ALLOWED_MODES = ("unifi-network", "unifi-os-server")
 
 
+def _has_ssl_error_cause(exc: BaseException) -> bool:
+    """Return True if exc or any chained cause/context/URLError.reason is an SSL error."""
+    seen: set[int] = set()
+    stack: list[BaseException | None] = [exc]
+    while stack:
+        cur = stack.pop()
+        if cur is None or id(cur) in seen:
+            continue
+        seen.add(id(cur))
+        if isinstance(cur, (ssl.SSLCertVerificationError, ssl.SSLError)):
+            return True
+        reason = getattr(cur, "reason", None)
+        if isinstance(reason, BaseException):
+            stack.append(reason)
+        if cur.__cause__ is not None:
+            stack.append(cur.__cause__)
+        if cur.__context__ is not None:
+            stack.append(cur.__context__)
+    return False
+
+
 def _validate_container_url(url: str, *, insecure_local: bool = False) -> str:
     safe_url = validate_https_url(url, allow_http=False)
-    if insecure_local and is_ubiquiti_cloud_host(safe_url):
-        raise InvalidTargetError("Refusing insecure_local for Ubiquiti cloud hosts (*.ui.com / ui.com).")
+    if insecure_local:
+        if is_ubiquiti_cloud_host(safe_url):
+            raise InvalidTargetError("Refusing insecure_local for Ubiquiti cloud hosts (*.ui.com / ui.com).")
+        if not is_allowed_insecure_local_host(safe_url):
+            raise InvalidTargetError(
+                f"Refusing insecure_local for non-local host in '{safe_url}'. "
+                "Only loopback, private/link-local IPs, single-label, or .local/.lan/.home.arpa/.internal hosts are allowed."
+            )
     return safe_url
 
 
@@ -171,10 +199,19 @@ def verify_container_stack(
         insecure=False,
     )
     default_tls_rejected = False
+    default_tls_detail = "tls-verification-accepted"
     try:
         strict_client.request("GET", probe_path)
-    except UniFiError:
-        default_tls_rejected = True
+    except UniFiAPIError as exc:
+        default_tls_rejected = False
+        default_tls_detail = f"tls-accepted-http-{exc.status_code}"
+    except UniFiError as exc:
+        if _has_ssl_error_cause(exc):
+            default_tls_rejected = True
+            default_tls_detail = "tls-verification-rejected"
+        else:
+            default_tls_rejected = False
+            default_tls_detail = f"non-tls-error: {redact_secret(str(exc), secrets)}"
 
     # Probe unauthenticated API boundary (must return structured HTTP 4xx/3xx without redirect leak).
     unauth_path = (
@@ -199,6 +236,9 @@ def verify_container_stack(
     except UniFiAPIError as exc:
         unauth_status = exc.status_code
         unauth_detail = redact_secret(exc.message, secrets)
+    except UniFiError as exc:
+        unauth_status = None
+        unauth_detail = redact_secret(str(exc), secrets)
 
     server_version: str | None = None
     status_payload = readiness.get("payload")
@@ -207,8 +247,22 @@ def verify_container_stack(
         if isinstance(meta, dict) and meta.get("server_version") is not None:
             server_version = str(meta["server_version"])
 
+    issues: list[str] = []
+    status = "ok"
+    if unauth_status == 200:
+        issues.append(f"Unauthenticated probe {unauth_path} unexpectedly returned HTTP 200.")
+        status = "fail"
+    elif unauth_status is None:
+        issues.append(f"Unauthenticated probe {unauth_path} did not return an HTTP status: {unauth_detail}")
+        if status == "ok":
+            status = "warn"
+    if not default_tls_rejected:
+        issues.append(f"Default strict TLS check did not reject certificate ({default_tls_detail}).")
+        if status == "ok":
+            status = "warn"
+
     report: dict[str, Any] = {
-        "status": "ok",
+        "status": status,
         "mode": mode,
         "url": safe_url,
         "server_version": server_version,
@@ -218,6 +272,7 @@ def verify_container_stack(
         },
         "certificate": cert_info,
         "default_tls_rejected_self_signed": default_tls_rejected,
+        "default_tls_check_detail": default_tls_detail,
         "unauthenticated_probe": {
             "path": unauth_path,
             "http_status": unauth_status,
@@ -234,13 +289,36 @@ def verify_container_stack(
             ca_bundle=ca_bundle,
             insecure=insecure_local,
         )
-        info = auth_client.request("GET", "/proxy/network/integration/v1/info")
-        sites = auth_client.request("GET", "/proxy/network/integration/v1/sites")
-        site_items = sites.get("data", []) if isinstance(sites, dict) else []
-        report["authenticated_integration_v1"] = {
-            "info_ok": isinstance(info, dict),
-            "application_version": info.get("applicationVersion") if isinstance(info, dict) else None,
-            "sites_count": len(site_items) if isinstance(site_items, list) else None,
-        }
+        try:
+            info = auth_client.request("GET", "/proxy/network/integration/v1/info")
+            sites = auth_client.request("GET", "/proxy/network/integration/v1/sites")
+            site_items = sites.get("data", []) if isinstance(sites, dict) else []
+            report["authenticated_integration_v1"] = {
+                "info_ok": isinstance(info, dict),
+                "application_version": info.get("applicationVersion") if isinstance(info, dict) else None,
+                "sites_count": len(site_items) if isinstance(site_items, list) else None,
+            }
+            if not isinstance(info, dict):
+                issues.append("Authenticated /info response was not a JSON object.")
+                status = "fail"
+        except UniFiAPIError as exc:
+            report["authenticated_integration_v1"] = {
+                "info_ok": False,
+                "http_status": exc.status_code,
+                "error": redact_secret(str(exc), secrets),
+            }
+            issues.append(f"Authenticated probe failed with HTTP {exc.status_code}.")
+            status = "fail"
+        except UniFiError as exc:
+            report["authenticated_integration_v1"] = {
+                "info_ok": False,
+                "http_status": None,
+                "error": redact_secret(str(exc), secrets),
+            }
+            issues.append(f"Authenticated probe failed: {redact_secret(str(exc), secrets)}")
+            status = "fail"
 
+    report["status"] = status
+    if issues:
+        report["issues"] = issues
     return report

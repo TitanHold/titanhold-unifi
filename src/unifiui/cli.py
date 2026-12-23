@@ -10,7 +10,7 @@ import sys
 from typing import Any, Sequence
 
 from .audit import audit_inventory, format_audit_table, render_audit_html
-from .client import UniFiClient, UniFiError, redact_secret
+from .client import UniFiClient, UniFiError, redact_payload, redact_secret
 from .config import UniFiConfig, load_config, load_dotenv
 from .container_lab import verify_container_stack
 from .mcp_server import build_server_from_env
@@ -41,6 +41,24 @@ def _finite_number(val: Any) -> float | None:
     return f if math.isfinite(f) else None
 
 
+def _config_secrets(cfg: UniFiConfig | None) -> tuple[str, ...]:
+    if cfg is None:
+        return ()
+    return tuple(v for v in (cfg.api_key, cfg.local_api_key, cfg.access_token, cfg.legacy_pass) if v)
+
+
+def _dump_redacted_json(obj: Any, secrets: Sequence[str] = ()) -> str:
+    scrubbed = redact_payload(obj, secrets)
+    return redact_secret(json.dumps(scrubbed, indent=2), secrets)
+
+
+def _resolve_env_file(arg_value: str | None) -> tuple[str, bool]:
+    """Return (env_file_path, explicit_env_file) distinguishing default CWD .env from explicit --env-file."""
+    if arg_value is None:
+        return ".env", False
+    return arg_value, True
+
+
 def load_fixture_json(path: str | Path) -> Any:
     try:
         raw = Path(path).read_text(encoding="utf-8")
@@ -61,7 +79,7 @@ def _make_cloud_client(cfg: UniFiConfig, *, allow_writes: bool = False, timeout:
         api_key=cfg.api_key,
         base_url=cfg.api_base_url,
         channel=cfg.api_channel,
-        ca_bundle=cfg.ca_bundle or None,
+        ca_bundle=cfg.effective_cloud_ca_bundle(),
         allow_writes=allow_writes,
         timeout_seconds=timeout,
     )
@@ -115,7 +133,7 @@ def summarize_inventory(data: dict[str, Any]) -> str:
     lines.append(f"Devices: {total_devices}")
     if "connector_probe" in data:
         lines.append("")
-        lines.append(f"Connector Probe: {json.dumps(data['connector_probe'], indent=2)}")
+        lines.append(f"Connector Probe: {_dump_redacted_json(data['connector_probe'])}")
     return "\n".join(lines)
 
 
@@ -158,12 +176,13 @@ def summarize_isp_metrics(payload: Any) -> str:
 def run_health_check(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Check local UniFi env config and optional /v1/whoami.")
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file (default: .env).")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--online", action="store_true", help="Verify UNIFI_API_KEY via GET /v1/whoami.")
     parser.add_argument("--offline-fixture", help="JSON fixture representing a whoami response.")
     args = parser.parse_args(argv)
 
-    cfg = load_config(args.env_file)
+    env_path, is_explicit = _resolve_env_file(args.env_file)
+    cfg = load_config(env_path, explicit_env_file=is_explicit)
     report: dict[str, Any] = {"config": cfg.redacted_summary()}
     if args.offline_fixture:
         report["whoami"] = load_fixture_json(args.offline_fixture)
@@ -175,26 +194,29 @@ def run_health_check(argv: Sequence[str] | None = None) -> int:
     else:
         report["mode"] = "config-only"
 
-    print(json.dumps(report, indent=2))
+    print(_dump_redacted_json(report, _config_secrets(cfg)))
     return 0
 
 
 def run_inventory(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Fetch UniFi Site Manager hosts, sites, and devices.")
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--format", choices=("table", "json"), default="table", help="Output format.")
     parser.add_argument("--page-size", type=int, default=50, help="Page size for nextToken pagination.")
     parser.add_argument("--console-id", help="Optional console/host ID to probe via Cloud Connector.")
     parser.add_argument("--offline-fixture", help="JSON fixture with hosts/sites/devices keys.")
     args = parser.parse_args(argv)
 
+    secrets: tuple[str, ...] = ()
     if args.offline_fixture:
         data = load_fixture_json(args.offline_fixture)
         if not isinstance(data, dict):
             raise UniFiError("Inventory fixture JSON must be an object.")
     else:
-        cfg = load_config(args.env_file)
+        env_path, is_explicit = _resolve_env_file(args.env_file)
+        cfg = load_config(env_path, explicit_env_file=is_explicit)
+        secrets = _config_secrets(cfg)
         client = _make_cloud_client(cfg)
         data = {
             "hosts": client.list_hosts(page_size=args.page_size),
@@ -210,16 +232,16 @@ def run_inventory(argv: Sequence[str] | None = None) -> int:
             }
 
     if args.format == "json":
-        print(json.dumps(data, indent=2))
+        print(_dump_redacted_json(data, secrets))
     else:
-        print(summarize_inventory(data))
+        print(redact_secret(summarize_inventory(redact_payload(data, secrets)), secrets))
     return 0
 
 
 def run_isp_report(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Fetch and summarize UniFi ISP WAN metrics.")
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--metric-type", choices=("5m", "1h"), default="1h", help="Metric rollup interval.")
     parser.add_argument("--duration", help="Relative window (e.g., 24h for 5m; 7d or 30d for 1h).")
     parser.add_argument("--begin-timestamp", help="ISO-8601 start timestamp.")
@@ -229,10 +251,13 @@ def run_isp_report(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--offline-fixture", help="JSON fixture representing an isp-metrics response.")
     args = parser.parse_args(argv)
 
+    secrets: tuple[str, ...] = ()
     if args.offline_fixture:
         payload = load_fixture_json(args.offline_fixture)
     else:
-        cfg = load_config(args.env_file)
+        env_path, is_explicit = _resolve_env_file(args.env_file)
+        cfg = load_config(env_path, explicit_env_file=is_explicit)
+        secrets = _config_secrets(cfg)
         client = _make_cloud_client(cfg)
         if args.query_file:
             query_body = load_fixture_json(args.query_file)
@@ -246,9 +271,9 @@ def run_isp_report(argv: Sequence[str] | None = None) -> int:
             )
 
     if args.format == "json":
-        print(json.dumps(payload, indent=2))
+        print(_dump_redacted_json(payload, secrets))
     else:
-        print(summarize_isp_metrics(payload))
+        print(redact_secret(summarize_isp_metrics(payload), secrets))
     return 0
 
 
@@ -257,7 +282,7 @@ def run_connector_proxy(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Send a read-only-by-default request via the UniFi Cloud Connector proxy."
     )
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--console-id", help="Target console/host ID (defaults to UNIFI_CONSOLE_ID).")
     parser.add_argument(
         "--app",
@@ -273,10 +298,11 @@ def run_connector_proxy(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.offline_fixture:
-        print(json.dumps(load_fixture_json(args.offline_fixture), indent=2))
+        print(_dump_redacted_json(load_fixture_json(args.offline_fixture)))
         return 0
 
-    cfg = load_config(args.env_file)
+    env_path, is_explicit = _resolve_env_file(args.env_file)
+    cfg = load_config(env_path, explicit_env_file=is_explicit)
     console_id = args.console_id or cfg.console_id
     if not console_id:
         raise UniFiError("Pass --console-id or set UNIFI_CONSOLE_ID.")
@@ -291,7 +317,7 @@ def run_connector_proxy(argv: Sequence[str] | None = None) -> int:
         body=body,
         timeout=args.timeout,
     )
-    print(json.dumps(resp, indent=2))
+    print(_dump_redacted_json(resp, _config_secrets(cfg)))
     return 0
 
 
@@ -382,16 +408,19 @@ def run_openapi_tool(argv: Sequence[str] | None = None) -> int:
 def run_sdwan(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="List UniFi Site Magic / SD-WAN configs and optional status.")
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--config-id", help="Optional SD-WAN config ID to query live status.")
     parser.add_argument("--format", choices=("table", "json"), default="table")
     parser.add_argument("--offline-fixture", help="JSON fixture for sd-wan-configs or status response.")
     args = parser.parse_args(argv)
 
+    secrets: tuple[str, ...] = ()
     if args.offline_fixture:
         data = load_fixture_json(args.offline_fixture)
     else:
-        cfg = load_config(args.env_file)
+        env_path, is_explicit = _resolve_env_file(args.env_file)
+        cfg = load_config(env_path, explicit_env_file=is_explicit)
+        secrets = _config_secrets(cfg)
         client = _make_cloud_client(cfg)
         if args.config_id:
             data = client.get_sd_wan_config_status(args.config_id)
@@ -399,7 +428,7 @@ def run_sdwan(argv: Sequence[str] | None = None) -> int:
             data = client.list_sd_wan_configs()
 
     if args.format == "json":
-        print(json.dumps(data, indent=2))
+        print(_dump_redacted_json(data, secrets))
     else:
         items = data.get("data", []) if isinstance(data, dict) else (data if isinstance(data, list) else [data])
         print(f"SD-WAN Entries ({len(items)}):")
@@ -411,8 +440,24 @@ def run_sdwan(argv: Sequence[str] | None = None) -> int:
             cid = item.get("id") or "-"
             name = item.get("name") or "-"
             status = item.get("status") or item.get("state") or "unknown"
-            print(f"  - {cid}  name={name}  status={status}")
+            print(redact_secret(f"  - {cid}  name={name}  status={status}", secrets))
     return 0
+
+
+def _audit_should_fail(counts: dict[str, int], fail_on: str) -> bool:
+    if fail_on == "never":
+        return False
+    if fail_on == "critical":
+        return counts.get("critical", 0) > 0
+    if fail_on == "warning":
+        return counts.get("critical", 0) > 0 or counts.get("warning", 0) > 0
+    if fail_on == "unknown":
+        return (
+            counts.get("critical", 0) > 0
+            or counts.get("warning", 0) > 0
+            or counts.get("unknown", 0) > 0
+        )
+    return False
 
 
 def run_audit(argv: Sequence[str] | None = None) -> int:
@@ -420,17 +465,24 @@ def run_audit(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Read-only UniFi fleet posture audit (UNKNOWN is never treated as HEALTHY)."
     )
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--page-size", type=int, default=50, help="Pagination page size.")
     parser.add_argument("--include-isp", action="store_true", help="Include 1h/7d ISP metrics in online audit.")
     parser.add_argument("--include-sdwan", action="store_true", help="Include SD-WAN configs in online audit.")
     parser.add_argument("--offline-fixture", help="JSON fixture with hosts/sites/devices (and optional isp_metrics/sdwan_configs).")
     parser.add_argument("--format", choices=("table", "json"), default="table")
     parser.add_argument("--html-out", help="Optional path to write standalone escaped HTML dashboard.")
+    parser.add_argument(
+        "--fail-on",
+        choices=("never", "critical", "warning", "unknown"),
+        default="never",
+        help="Exit non-zero when findings reach the given severity (default: never).",
+    )
     args = parser.parse_args(argv)
 
     isp_data = None
     sdwan_data = None
+    secrets: tuple[str, ...] = ()
     if args.offline_fixture:
         raw = load_fixture_json(args.offline_fixture)
         if not isinstance(raw, dict):
@@ -439,7 +491,9 @@ def run_audit(argv: Sequence[str] | None = None) -> int:
         isp_data = raw.get("isp_metrics")
         sdwan_data = raw.get("sdwan_configs")
     else:
-        cfg = load_config(args.env_file)
+        env_path, is_explicit = _resolve_env_file(args.env_file)
+        cfg = load_config(env_path, explicit_env_file=is_explicit)
+        secrets = _config_secrets(cfg)
         client = _make_cloud_client(cfg)
         inv = {
             "hosts": client.list_hosts(page_size=args.page_size),
@@ -451,19 +505,19 @@ def run_audit(argv: Sequence[str] | None = None) -> int:
         if args.include_sdwan:
             sdwan_data = client.list_sd_wan_configs()
 
-    report = audit_inventory(inv, isp_metrics=isp_data, sdwan_configs=sdwan_data)
+    report = redact_payload(audit_inventory(inv, isp_metrics=isp_data, sdwan_configs=sdwan_data), secrets)
     if args.html_out:
         out_path = Path(args.html_out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(render_audit_html(report), encoding="utf-8")
 
     if args.format == "json":
-        print(json.dumps(report, indent=2))
+        print(_dump_redacted_json(report, secrets))
     else:
-        print(format_audit_table(report))
+        print(redact_secret(format_audit_table(report), secrets))
         if args.html_out:
             print(f"\nHTML report written to: {args.html_out}")
-    return 0
+    return 1 if _audit_should_fail(report.get("counts", {}), args.fail_on) else 0
 
 
 def run_search(argv: Sequence[str] | None = None) -> int:
@@ -504,7 +558,7 @@ def run_search(argv: Sequence[str] | None = None) -> int:
         }
     )
     if args.format == "json" or is_err:
-        print(json.dumps(payload, indent=2))
+        print(redact_secret(json.dumps(payload, indent=2), server._all_secrets()))  # noqa: SLF001
         return 1 if is_err else 0
 
     eps = payload.get("endpoint_matches", [])
@@ -536,7 +590,7 @@ def run_request(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Human CLI equivalent of MCP unifi_execute across all 4 UniFi API surfaces."
     )
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument(
         "--surface",
         required=True,
@@ -561,10 +615,11 @@ def run_request(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.offline_fixture:
-        print(json.dumps(load_fixture_json(args.offline_fixture), indent=2))
+        print(_dump_redacted_json(load_fixture_json(args.offline_fixture)))
         return 0
 
-    server = build_server_from_env(env_file=args.env_file)
+    env_path, is_explicit = _resolve_env_file(args.env_file)
+    server = build_server_from_env(env_file=env_path, explicit_env_file=is_explicit)
     server.allow_writes_env = bool(args.allow_writes)
     server.allow_insecure_local = bool(args.insecure_local)
 
@@ -590,14 +645,14 @@ def run_request(argv: Sequence[str] | None = None) -> int:
         req_args["body"] = load_fixture_json(args.body_file)
 
     payload, is_err = server.execute(req_args)
-    print(redact_secret(json.dumps(payload, indent=2), server._all_secrets()))  # noqa: SLF001
+    print(_dump_redacted_json(payload, server._all_secrets()))  # noqa: SLF001
     return 1 if is_err else 0
 
 
 def run_webhook_verify(argv: Sequence[str] | None = None) -> int:
     _configure_utf8_stdio()
     parser = argparse.ArgumentParser(description="Verify a UniFi Access HMAC-SHA256 webhook signature.")
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--body-file", required=True, help="Path to raw webhook request body bytes.")
     parser.add_argument("--signature", required=True, help="Signature header value (t=...,v1=..., sha256=..., or hex).")
     parser.add_argument(
@@ -610,20 +665,24 @@ def run_webhook_verify(argv: Sequence[str] | None = None) -> int:
 
     import os
 
+    env_path, _ = _resolve_env_file(args.env_file)
     secret = os.environ.get(args.secret_env, "")
-    if not secret and args.env_file:
-        secret = load_dotenv(args.env_file, mutate_environ=False).get(args.secret_env, "")
+    if not secret and env_path:
+        secret = load_dotenv(env_path, mutate_environ=False).get(args.secret_env, "")
     try:
         raw_body = Path(args.body_file).read_bytes()
     except OSError as exc:
         raise UniFiError(f"Failed reading webhook body file '{args.body_file}': {exc}") from exc
-    result = verify_access_webhook_signature(
-        raw_body,
-        args.signature,
-        secret,
-        tolerance_seconds=args.tolerance,
-    )
-    print(json.dumps(result.to_dict(), indent=2))
+    try:
+        result = verify_access_webhook_signature(
+            raw_body,
+            args.signature,
+            secret,
+            tolerance_seconds=args.tolerance,
+        )
+    except ValueError as exc:
+        raise UniFiError(str(exc)) from exc
+    print(redact_secret(json.dumps(result.to_dict(), indent=2), (secret,) if secret else ()))
     return 0 if result.valid else 1
 
 
@@ -632,7 +691,7 @@ def run_protect_ws(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Stream local UniFi Protect WebSocket events (WS /proxy/protect/integration/v1/subscribe/events)."
     )
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--console-url", help="Local console https:// URL (defaults to UNIFI_CONSOLE_URL).")
     parser.add_argument("--max-events", type=int, help="Stop after N events.")
     parser.add_argument("--duration", type=float, help="Stop after N seconds.")
@@ -646,14 +705,15 @@ def run_protect_ws(argv: Sequence[str] | None = None) -> int:
             print(json.dumps(ev))
         return 0
 
-    cfg = load_config(args.env_file)
+    env_path, is_explicit = _resolve_env_file(args.env_file)
+    cfg = load_config(env_path, explicit_env_file=is_explicit)
     console_url = args.console_url or cfg.console_url
     if not console_url:
         raise UniFiError("Pass --console-url or set UNIFI_CONSOLE_URL.")
     for text in stream_protect_events(
         console_url,
         cfg.local_api_key,
-        ca_bundle=args.ca_bundle or cfg.ca_bundle or None,
+        ca_bundle=args.ca_bundle or cfg.effective_local_ca_bundle(),
         insecure=args.insecure_local,
         max_events=args.max_events,
         duration_seconds=args.duration,
@@ -667,7 +727,7 @@ def run_container_verify(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Verify a running containerized UniFi Network App or UniFi OS Server instance."
     )
-    parser.add_argument("--env-file", default=".env", help="Path to optional .env file.")
+    parser.add_argument("--env-file", default=None, help="Path to optional .env file (default: .env if present).")
     parser.add_argument("--url", required=True, help="Container HTTPS base URL (e.g., https://127.0.0.1:8443).")
     parser.add_argument(
         "--mode",
@@ -681,23 +741,37 @@ def run_container_verify(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--insecure-local",
         action="store_true",
-        help="Allow self-signed TLS on local container (strictly forbidden for *.ui.com / ui.com).",
+        help="Allow self-signed TLS on local container (strictly forbidden for *.ui.com / ui.com and non-local hosts).",
     )
     parser.add_argument("--export-cert", help="Optional path to save the container's TLS certificate PEM.")
+    parser.add_argument(
+        "--probe-auth",
+        action="store_true",
+        help="Explicitly send UNIFI_LOCAL_API_KEY to probe /proxy/network/integration/v1/ endpoints.",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit non-zero if report status is not 'ok'.",
+    )
     args = parser.parse_args(argv)
 
-    cfg = load_config(args.env_file)
+    env_path, is_explicit = _resolve_env_file(args.env_file)
+    cfg = load_config(env_path, explicit_env_file=is_explicit)
+    local_key = cfg.local_api_key if args.probe_auth else ""
     report = verify_container_stack(
         args.url,
         mode=args.mode,
         wait_seconds=args.wait_seconds,
         poll_interval=args.poll_interval,
-        ca_bundle=args.ca_bundle or cfg.ca_bundle or None,
+        ca_bundle=args.ca_bundle or cfg.effective_local_ca_bundle(),
         insecure_local=bool(args.insecure_local),
         export_cert=args.export_cert,
-        local_api_key=cfg.local_api_key,
+        local_api_key=local_key,
     )
-    print(redact_secret(json.dumps(report, indent=2), (cfg.local_api_key,) if cfg.local_api_key else ()))
+    print(_dump_redacted_json(report, _config_secrets(cfg)))
+    if args.strict and report.get("status") != "ok":
+        return 1
     return 0
 
 
