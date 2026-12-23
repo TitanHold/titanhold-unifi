@@ -10,7 +10,7 @@
   "homepage": "https://titanhold.ca",
   "repository": {
     "type": "git",
-    "url": "https://github.com/adpaolucci/titanhold-unifi"
+    "url": "https://github.com/TitanHold/titanhold-unifi"
   },
   "suggestedPrompts": [
     "Audit my unifi.ui.com hosts, sites, and devices with unifi_inventory.py",
