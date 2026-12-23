@@ -14,6 +14,11 @@ _unifi_reject_ctl() {
       return 1
       ;;
   esac
+  _cleaned="$(printf '%sX' "$1" | LC_ALL=C tr -d '\001-\037\177')"
+  if [ "${_cleaned}" != "${1}X" ]; then
+    printf '%s\n' "ERROR: $2 contains control characters." >&2
+    return 1
+  fi
 }
 
 _unifi_escape_curl_cfg() {
@@ -28,7 +33,43 @@ _unifi_curl_header_cfg() {
   printf 'header = "Accept: application/json"\nheader = "%s: %s"\n' "${_h_name}" "${_h_esc}"
 }
 
+_unifi_validate_https_url() {
+  _u="$1"
+  _u_label="${2:-URL}"
+  _unifi_reject_ctl "${_u}" "${_u_label}" || return 1
+  case "${_u}" in
+    https://*) ;;
+    *)
+      printf '%s\n' "ERROR: ${_u_label} must use https:// scheme." >&2
+      return 1
+      ;;
+  esac
+  case "${_u}" in
+    *'?'*|*'#'*|*' '*)
+      printf '%s\n' "ERROR: ${_u_label} must not contain query strings, fragments, or whitespace." >&2
+      return 1
+      ;;
+  esac
+  _u_rest="${_u#https://}"
+  _u_auth="${_u_rest%%/*}"
+  case "${_u_auth}" in
+    ""|*@*|:*)
+      printf '%s\n' "ERROR: ${_u_label} must contain a valid hostname without credentials." >&2
+      return 1
+      ;;
+    "[]"|"[]":*)
+      printf '%s\n' "ERROR: ${_u_label} contains an empty IPv6 hostname." >&2
+      return 1
+      ;;
+  esac
+}
+
+_unifi_curl() {
+  curl --proto '=https' --proto-redir '=https' --max-redirs 0 --connect-timeout 10 --max-time 25 -fsS "$@"
+}
+
 _unifi_validate_id() {
+  _unifi_reject_ctl "$1" "$2" || return 1
   case "$1" in
     ""|"."|".."|*[!A-Za-z0-9._:@-]*)
       printf '%s\n' "ERROR: Invalid $2." >&2
@@ -38,6 +79,7 @@ _unifi_validate_id() {
 }
 
 _unifi_validate_subpath() {
+  _unifi_reject_ctl "$1" "subpath" || return 1
   _sp="${1#/}"
   _bs="$(printf '\134')"
   case "${_sp}" in
@@ -46,10 +88,10 @@ _unifi_validate_subpath() {
       return 1
       ;;
   esac
-  # Reject percent-encoded dots, slashes, backslashes, DEL, and control bytes
+  # Reject percent-encoding recursion (%25), dots, slashes, backslashes, DEL, and control bytes
   _sp_lc="$(printf '%s' "${_sp}" | tr '[:upper:]' '[:lower:]')"
   case "${_sp_lc}" in
-    *%2e*|*%2f*|*%5c*|*%7f*|*%0[0-9a-f]*|*%1[0-9a-f]*)
+    *%25*|*%2e*|*%2f*|*%5c*|*%7f*|*%0[0-9a-f]*|*%1[0-9a-f]*)
       printf '%s\n' "ERROR: Subpath contains forbidden percent-encoded sequence." >&2
       return 1
       ;;
@@ -62,7 +104,7 @@ unifi_whoami() {
     set -eu
     : "${UNIFI_API_KEY:?Set UNIFI_API_KEY first}"
     _unifi_curl_header_cfg "X-API-Key" "${UNIFI_API_KEY}" | \
-      curl -fsSL -K - "https://api.ui.com/v1/whoami"
+      _unifi_curl -K - "https://api.ui.com/v1/whoami"
   )
 }
 
@@ -74,7 +116,7 @@ unifi_hosts() {
     page_size="${1:-50}"
     _unifi_validate_id "${page_size}" "page_size"
     _unifi_curl_header_cfg "X-API-Key" "${UNIFI_API_KEY}" | \
-      curl -fsSL -K - "https://api.ui.com/v1/hosts?pageSize=${page_size}"
+      _unifi_curl -K - "https://api.ui.com/v1/hosts?pageSize=${page_size}"
   )
 }
 
@@ -86,7 +128,7 @@ unifi_sites() {
     page_size="${1:-50}"
     _unifi_validate_id "${page_size}" "page_size"
     _unifi_curl_header_cfg "X-API-Key" "${UNIFI_API_KEY}" | \
-      curl -fsSL -K - "https://api.ui.com/v1/sites?pageSize=${page_size}"
+      _unifi_curl -K - "https://api.ui.com/v1/sites?pageSize=${page_size}"
   )
 }
 
@@ -103,7 +145,7 @@ unifi_isp_metrics() {
     esac
     _unifi_validate_id "${duration}" "duration"
     _unifi_curl_header_cfg "X-API-Key" "${UNIFI_API_KEY}" | \
-      curl -fsSL -K - "https://api.ui.com/v1/isp-metrics/${metric_type}?duration=${duration}"
+      _unifi_curl -K - "https://api.ui.com/v1/isp-metrics/${metric_type}?duration=${duration}"
   )
 }
 
@@ -122,22 +164,25 @@ unifi_proxy_get() {
     esac
     _unifi_validate_subpath "${subpath}"
     _unifi_curl_header_cfg "X-API-Key" "${UNIFI_API_KEY}" | \
-      curl -fsSL --max-time 25 -K - \
+      _unifi_curl -K - \
         "https://api.ui.com/v1/connector/consoles/${console_id}/proxy/${app}/integration/v1/${subpath#/}"
   )
 }
 
-# 6. Local Network Integration API (pass UNIFI_CA_BUNDLE for self-signed console certs)
+# 6. Local Network Integration API (pass UNIFI_LOCAL_CA_BUNDLE or UNIFI_CA_BUNDLE for self-signed console certs)
 unifi_local_network_sites() {
   (
     set -eu
     : "${UNIFI_CONSOLE_URL:?Set UNIFI_CONSOLE_URL (e.g. https://192.168.1.1)}"
     : "${UNIFI_LOCAL_API_KEY:?Set UNIFI_LOCAL_API_KEY}"
-    set -- -fsSL -K - "${UNIFI_CONSOLE_URL%/}/proxy/network/integration/v1/sites"
-    if [ -n "${UNIFI_CA_BUNDLE:-}" ]; then
-      set -- --cacert "${UNIFI_CA_BUNDLE}" "$@"
+    _unifi_validate_https_url "${UNIFI_CONSOLE_URL}" "UNIFI_CONSOLE_URL"
+    _ca_bundle="${UNIFI_LOCAL_CA_BUNDLE:-${UNIFI_CA_BUNDLE:-}}"
+    set -- -K - "${UNIFI_CONSOLE_URL%/}/proxy/network/integration/v1/sites"
+    if [ -n "${_ca_bundle}" ]; then
+      _unifi_reject_ctl "${_ca_bundle}" "UNIFI_LOCAL_CA_BUNDLE/UNIFI_CA_BUNDLE"
+      set -- --cacert "${_ca_bundle}" "$@"
     fi
-    _unifi_curl_header_cfg "X-API-Key" "${UNIFI_LOCAL_API_KEY}" | curl "$@"
+    _unifi_curl_header_cfg "X-API-Key" "${UNIFI_LOCAL_API_KEY}" | _unifi_curl "$@"
   )
 }
 
@@ -147,8 +192,14 @@ unifi_access_doors() {
     set -eu
     : "${UNIFI_ACCESS_URL:?Set UNIFI_ACCESS_URL (e.g. https://192.168.1.1:12445)}"
     : "${UNIFI_ACCESS_TOKEN:?Set UNIFI_ACCESS_TOKEN}"
-    _unifi_curl_header_cfg "Authorization" "Bearer ${UNIFI_ACCESS_TOKEN}" | \
-      curl -fsSL -K - "${UNIFI_ACCESS_URL%/}/api/v1/developer/doors"
+    _unifi_validate_https_url "${UNIFI_ACCESS_URL}" "UNIFI_ACCESS_URL"
+    _ca_bundle="${UNIFI_LOCAL_CA_BUNDLE:-${UNIFI_CA_BUNDLE:-}}"
+    set -- -K - "${UNIFI_ACCESS_URL%/}/api/v1/developer/doors"
+    if [ -n "${_ca_bundle}" ]; then
+      _unifi_reject_ctl "${_ca_bundle}" "UNIFI_LOCAL_CA_BUNDLE/UNIFI_CA_BUNDLE"
+      set -- --cacert "${_ca_bundle}" "$@"
+    fi
+    _unifi_curl_header_cfg "Authorization" "Bearer ${UNIFI_ACCESS_TOKEN}" | _unifi_curl "$@"
   )
 }
 
@@ -158,7 +209,7 @@ unifi_sdwan_configs() {
     set -eu
     : "${UNIFI_API_KEY:?Set UNIFI_API_KEY first}"
     _unifi_curl_header_cfg "X-API-Key" "${UNIFI_API_KEY}" | \
-      curl -fsSL -K - "https://api.ui.com/v1/sd-wan-configs"
+      _unifi_curl -K - "https://api.ui.com/v1/sd-wan-configs"
   )
 }
 
@@ -182,6 +233,7 @@ unifi_legacy_get() {
     : "${UNIFI_CONSOLE_URL:?Set UNIFI_CONSOLE_URL (e.g. https://192.168.1.1)}"
     : "${UNIFI_LEGACY_USER:?Set UNIFI_LEGACY_USER}"
     : "${UNIFI_LEGACY_PASS:?Set UNIFI_LEGACY_PASS}"
+    _unifi_validate_https_url "${UNIFI_CONSOLE_URL}" "UNIFI_CONSOLE_URL"
     subpath="${1:?Usage: unifi_legacy_get <api-path-after-/api/s/site/>}"
     site="${UNIFI_LEGACY_SITE:-default}"
     _unifi_validate_id "${site}" "site"
@@ -190,23 +242,25 @@ unifi_legacy_get() {
     hdr_file="$(mktemp)"
     trap 'rm -f -- "${cookie_jar}" "${hdr_file}"' EXIT INT TERM
 
-    set -- -fsSL
-    if [ -n "${UNIFI_CA_BUNDLE:-}" ]; then
-      set -- "$@" --cacert "${UNIFI_CA_BUNDLE}"
+    _ca_bundle="${UNIFI_LOCAL_CA_BUNDLE:-${UNIFI_CA_BUNDLE:-}}"
+    set --
+    if [ -n "${_ca_bundle}" ]; then
+      _unifi_reject_ctl "${_ca_bundle}" "UNIFI_LOCAL_CA_BUNDLE/UNIFI_CA_BUNDLE"
+      set -- --cacert "${_ca_bundle}"
     fi
 
     python3 -c 'import json,os; print(json.dumps({"username": os.environ["UNIFI_LEGACY_USER"], "password": os.environ["UNIFI_LEGACY_PASS"]}))' | \
-      curl "$@" -c "${cookie_jar}" -D "${hdr_file}" \
+      _unifi_curl "$@" -c "${cookie_jar}" -D "${hdr_file}" \
         -X POST "${UNIFI_CONSOLE_URL%/}/api/auth/login" \
         -H "Content-Type: application/json" --data-binary @- >/dev/null
 
     csrf="$(awk 'tolower($1)=="x-csrf-token:" {val=$2} END {gsub("\r", "", val); if (val != "") print val}' "${hdr_file}")"
     if [ -n "${csrf}" ]; then
       _unifi_curl_header_cfg "X-CSRF-Token" "${csrf}" | \
-        curl "$@" -b "${cookie_jar}" -K - \
+        _unifi_curl "$@" -b "${cookie_jar}" -K - \
           "${UNIFI_CONSOLE_URL%/}/proxy/network/api/s/${site}/${subpath#/}"
     else
-      curl "$@" -b "${cookie_jar}" -H "Accept: application/json" \
+      _unifi_curl "$@" -b "${cookie_jar}" -H "Accept: application/json" \
         "${UNIFI_CONSOLE_URL%/}/proxy/network/api/s/${site}/${subpath#/}"
     fi
   )

@@ -395,6 +395,285 @@ class TestNewParityScripts(unittest.TestCase):
                 self.assertEqual(proc.returncode, 0, msg=f"{args} failed: {proc.stderr}")
             self.assertTrue(html_p.is_file())
 
+    def test_p1_audit_wan_completeness_bounds_offline_host_and_fail_on(self) -> None:
+        from contextlib import redirect_stdout
+        from unifiui.cli import run_audit
+
+        inv_online = {
+            "hosts": [{"id": "h1", "reportedState": {"state": "connected", "version": "5.0.3"}}],
+            "sites": [{"siteId": "s1"}],
+            "devices": [{"hostId": "h1", "devices": [{"status": "online"}]}],
+        }
+        # Partial WAN metrics (avgLatency only) must NOT score healthy
+        r_partial = audit_inventory(
+            inv_online,
+            isp_metrics={"data": [{"siteId": "s1", "periods": [{"data": {"wan": {"avgLatency": 5.0}}}]}]},
+            sdwan_configs={"data": [{"id": "sw1", "status": "ok"}]},
+        )
+        wan_p = [f for f in r_partial["findings"] if f["check"] == "wan_telemetry"][0]
+        self.assertEqual(wan_p["status"], "unknown")
+        self.assertNotEqual(r_partial["overall_status"], "healthy")
+
+        # Out-of-range WAN metrics must NOT score healthy
+        r_oor = audit_inventory(
+            inv_online,
+            isp_metrics={
+                "data": [
+                    {
+                        "siteId": "s1",
+                        "periods": [{"data": {"wan": {"avgLatency": -10.0, "packetLoss": -5.0, "uptime": 250.0}}}],
+                    }
+                ]
+            },
+            sdwan_configs={"data": [{"id": "sw1", "status": "ok"}]},
+        )
+        wan_o = [f for f in r_oor["findings"] if f["check"] == "wan_telemetry"][0]
+        self.assertEqual(wan_o["status"], "unknown")
+        self.assertNotEqual(r_oor["overall_status"], "healthy")
+
+        # Complete valid in-range WAN metrics score healthy
+        r_ok = audit_inventory(
+            inv_online,
+            isp_metrics={
+                "data": [
+                    {
+                        "siteId": "s1",
+                        "periods": [{"data": {"wan": {"avgLatency": 12.0, "packetLoss": 0.0, "uptime": 100.0}}}],
+                    }
+                ]
+            },
+            sdwan_configs={"data": [{"id": "sw1", "status": "ok"}]},
+        )
+        self.assertEqual(r_ok["overall_status"], "healthy")
+
+        # Offline host with empty device group (or missing group) must NOT report device_inventory as healthy
+        inv_offline_empty = {
+            "hosts": [
+                {"id": "h1", "reportedState": {"state": "connected", "version": "5.0.3"}},
+                {"id": "h2", "reportedState": {"state": "disconnected", "version": "5.0.3"}},
+            ],
+            "sites": [{"siteId": "s1"}],
+            "devices": [
+                {"hostId": "h1", "devices": [{"status": "online"}]},
+                {"hostId": "h2", "devices": []},
+            ],
+        }
+        r_off = audit_inventory(inv_offline_empty)
+        dev_off = [f for f in r_off["findings"] if f["check"] == "device_inventory"][0]
+        self.assertEqual(dev_off["status"], "unknown")
+        self.assertIn("h2", dev_off["detail"])
+
+        # --fail-on exit code behavior
+        with tempfile.TemporaryDirectory() as tmp:
+            crit_p = Path(tmp) / "crit.json"
+            crit_p.write_text(json.dumps(inv_offline_empty), encoding="utf-8")
+            for flag, expected_rc in (("never", 0), ("critical", 1), ("warning", 1), ("unknown", 1)):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = run_audit(["--offline-fixture", str(crit_p), "--fail-on", flag])
+                self.assertEqual(rc, expected_rc, msg=f"--fail-on {flag} returned {rc}")
+
+            ok_p = Path(tmp) / "ok.json"
+            ok_fixture = dict(inv_online)
+            ok_fixture["isp_metrics"] = {
+                "data": [{"siteId": "s1", "periods": [{"data": {"wan": {"avgLatency": 12.0, "packetLoss": 0.0, "uptime": 100.0}}}]}]
+            }
+            ok_fixture["sdwan_configs"] = {"data": [{"id": "sw1", "status": "ok"}]}
+            ok_p.write_text(json.dumps(ok_fixture), encoding="utf-8")
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                self.assertEqual(run_audit(["--offline-fixture", str(ok_p), "--fail-on", "unknown"]), 0)
+
+    def test_p1_webhook_bounds_replay_protected_and_modes(self) -> None:
+        secret = "whsec-p1"
+        raw = b'{"event":"door.unlock"}'
+        ts = 1_700_000_000
+        v1 = hmac.new(secret.encode(), f"{ts}.".encode() + raw, hashlib.sha256).hexdigest()
+        plain = hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+
+        # >12 digit timestamps must return valid=False without ValueError/OverflowError
+        for digits in (13, 400, 4301):
+            res = verify_access_webhook_signature(raw, f"t={'9' * digits},v1={v1}", secret, now=ts)
+            self.assertFalse(res.valid)
+            self.assertFalse(res.replay_protected)
+
+        # replay_protected flag semantics and to_dict()
+        ok_ts = verify_access_webhook_signature(raw, f"t={ts},v1={v1}", secret, tolerance_seconds=60, now=ts)
+        self.assertTrue(ok_ts.valid)
+        self.assertTrue(ok_ts.replay_protected)
+        self.assertTrue(ok_ts.to_dict()["replay_protected"])
+
+        ok_no_tol = verify_access_webhook_signature(raw, f"t={ts},v1={v1}", secret, tolerance_seconds=None, now=ts)
+        self.assertTrue(ok_no_tol.valid)
+        self.assertFalse(ok_no_tol.replay_protected)
+
+        ok_sha = verify_access_webhook_signature(raw, f"sha256={plain}", secret)
+        self.assertTrue(ok_sha.valid)
+        self.assertFalse(ok_sha.replay_protected)
+
+        ok_hex = verify_access_webhook_signature(raw, plain, secret)
+        self.assertTrue(ok_hex.valid)
+        self.assertFalse(ok_hex.replay_protected)
+
+        # require_timestamp and allowed_modes
+        self.assertFalse(verify_access_webhook_signature(raw, f"sha256={plain}", secret, require_timestamp=True).valid)
+        self.assertFalse(verify_access_webhook_signature(raw, plain, secret, require_timestamp=True).valid)
+        self.assertTrue(verify_access_webhook_signature(raw, f"t={ts},v1={v1}", secret, now=ts, require_timestamp=True).valid)
+        self.assertFalse(verify_access_webhook_signature(raw, f"sha256={plain}", secret, allowed_modes={"timestamped_v1"}).valid)
+        self.assertFalse(verify_access_webhook_signature(raw, f"t={ts},v1={v1}", secret, now=ts, allowed_modes={"sha256_prefix"}).valid)
+
+        # >10 v1= candidates rejected
+        too_many = ",".join([f"v1={'0' * 64}"] * 10 + [f"v1={v1}"])
+        self.assertFalse(verify_access_webhook_signature(raw, f"t={ts},{too_many}", secret, now=ts).valid)
+
+        # Integer-safe comparison handles huge tolerance / float now without OverflowError
+        huge_ok = verify_access_webhook_signature(raw, f"t={ts},v1={v1}", secret, tolerance_seconds=10**400, now=1e308)
+        self.assertTrue(huge_ok.valid)
+
+    def test_p1_protect_ws_rfc6455_close_and_idle_keepalive(self) -> None:
+        import socket
+        import ssl
+        import threading
+        from unittest import mock
+        from unifiui.protect_ws import WebSocketError, _try_parse_frame, stream_protect_events
+
+        # Non-zero RSV bits rejected in both parsers
+        for first_byte in (0xC1, 0xA1, 0x91):
+            with self.assertRaises(WebSocketError):
+                _try_parse_frame(bytearray([first_byte, 0x05]) + b"hello")
+            with self.assertRaises(WebSocketError):
+                decode_frame_from_stream(io.BytesIO(bytes([first_byte, 0x05]) + b"hello").read)
+
+        # Masked server-to-client frame rejected
+        masked_frame = encode_client_frame(b"hi", opcode=0x1, mask_key=b"\x01\x02\x03\x04")
+        with self.assertRaises(WebSocketError):
+            _try_parse_frame(bytearray(masked_frame), allow_masked=False)
+        with self.assertRaises(WebSocketError):
+            decode_frame_from_stream(io.BytesIO(masked_frame).read, allow_masked=False)
+
+        # Short / EOF reads raise WebSocketError (never raw ValueError)
+        for truncated in (b"", b"\x81", b"\x81\x05hel", b"\x81\x7e\x00"):
+            with self.assertRaises(WebSocketError):
+                decode_frame_from_stream(io.BytesIO(truncated).read)
+
+        # Non-empty console_url path and non-local insecure=True rejected
+        with self.assertRaises(InvalidTargetError):
+            build_protect_ws_url("https://192.0.2.10/proxy/protect")
+        with self.assertRaises(InvalidTargetError):
+            list(stream_protect_events("https://example.com", "k", insecure=True))
+
+        def _server_frame(payload: bytes, opcode: int = 0x1, *, fin: bool = True) -> bytes:
+            return bytes([((0x80 if fin else 0x00) | (opcode & 0x0F)), len(payload)]) + payload
+
+        def _run_ws(server_fn, **kwargs):
+            srv_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv_sock.bind(("127.0.0.1", 0))
+            srv_sock.listen(1)
+            port = srv_sock.getsockname()[1]
+
+            def _worker() -> None:
+                try:
+                    conn, _ = srv_sock.accept()
+                    with conn:
+                        conn.settimeout(3.0)
+                        req = b""
+                        while b"\r\n\r\n" not in req:
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                return
+                            req += chunk
+                        hdrs = {}
+                        for line in req.decode("iso-8859-1").split("\r\n")[1:]:
+                            if ":" in line:
+                                k, v = line.split(":", 1)
+                                hdrs[k.strip().lower()] = v.strip()
+                        accept = compute_ws_accept(hdrs["sec-websocket-key"])
+                        conn.sendall(
+                            f"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n".encode()
+                        )
+                        server_fn(conn)
+                finally:
+                    srv_sock.close()
+
+            th = threading.Thread(target=_worker, daemon=True)
+            th.start()
+
+            class _PassthroughCtx:
+                def wrap_socket(self, sock, server_hostname=None):  # noqa: ANN001, ARG002
+                    return sock
+
+            try:
+                with mock.patch.object(ssl, "create_default_context", return_value=_PassthroughCtx()):
+                    return list(stream_protect_events(f"https://127.0.0.1:{port}", "ws-key", **kwargs))
+            finally:
+                th.join(timeout=3.0)
+
+        # 1-byte Close payload echoes empty Close (b"")
+        echoed_close: list[bytes] = []
+
+        def _one_byte_close(conn: socket.socket) -> None:
+            conn.sendall(_server_frame(b"\x03", opcode=0x8))
+            data = conn.recv(1024)
+            if data:
+                _, op, payload = decode_frame_from_stream(io.BytesIO(data).read, allow_masked=True)
+                self.assertEqual(op, 0x8)
+                echoed_close.append(payload)
+
+        self.assertEqual(_run_ws(_one_byte_close, duration_seconds=2.0, timeout_seconds=1.0), [])
+        self.assertEqual(echoed_close, [b""])
+
+        # Idle stream with duration_seconds=None sends Ping keepalive then raises WebSocketError
+        saw_ping: list[int] = []
+
+        def _silent_peer(conn: socket.socket) -> None:
+            import time
+
+            conn.settimeout(1.0)
+            try:
+                data = conn.recv(1024)
+                if data:
+                    _, op, _ = decode_frame_from_stream(io.BytesIO(data).read, allow_masked=True)
+                    saw_ping.append(op)
+                time.sleep(0.25)
+            except OSError:
+                pass
+
+        with self.assertRaises(WebSocketError):
+            _run_ws(_silent_peer, duration_seconds=None, timeout_seconds=0.06)
+        self.assertEqual(saw_ping, [0x9])
+
+        # Close sendall OSError on max_events exit is suppressed cleanly
+        def _send_one_and_close(conn: socket.socket) -> None:
+            conn.sendall(_server_frame(b'{"ev":1}', opcode=0x1))
+
+        class _FailCloseSocket:
+            def __init__(self, inner: socket.socket) -> None:
+                self._inner = inner
+
+            def sendall(self, data: bytes, *a, **kw):
+                if data and (data[0] & 0x0F) == 0x8:
+                    raise BrokenPipeError("peer closed")
+                return self._inner.sendall(data, *a, **kw)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, exc_type, exc, tb):
+                self._inner.close()
+                return False
+
+            def __getattr__(self, name: str):
+                return getattr(self._inner, name)
+
+        orig_create = socket.create_connection
+
+        def _wrap_conn(*args, **kwargs):
+            return _FailCloseSocket(orig_create(*args, **kwargs))
+
+        with mock.patch("socket.create_connection", side_effect=_wrap_conn):
+            evs = _run_ws(_send_one_and_close, max_events=1, duration_seconds=2.0, timeout_seconds=1.0)
+        self.assertEqual(evs, ['{"ev":1}'])
+
 
 if __name__ == "__main__":
     unittest.main()

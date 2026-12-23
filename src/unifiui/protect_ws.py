@@ -25,6 +25,7 @@ import urllib.parse
 from .client import (
     InvalidTargetError,
     UniFiError,
+    is_allowed_insecure_local_host,
     is_ubiquiti_cloud_host,
     redact_secret,
     validate_api_path,
@@ -32,6 +33,10 @@ from .client import (
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME_BYTES = 16 * 1024 * 1024
+
+
+class WebSocketError(UniFiError):
+    """Raised on WebSocket framing, EOF, protocol violation, or idle timeout."""
 
 
 def _reject_control_chars(value: str, label: str) -> None:
@@ -60,6 +65,10 @@ def build_protect_ws_url(
         raise InvalidTargetError(f"Invalid port in console URL: {exc}") from exc
     if parsed.username or parsed.password or parsed.query or parsed.fragment:
         raise InvalidTargetError("Console URL must not contain credentials, query strings, or fragments.")
+    if parsed.path not in ("", "/"):
+        raise InvalidTargetError(
+            f"Console URL must not include a path component ('{parsed.path}'); pass the base console URL."
+        )
     if not isinstance(subpath, str):
         raise InvalidTargetError("WebSocket subpath must be a string.")
     _reject_control_chars(subpath, "WebSocket subpath")
@@ -92,37 +101,63 @@ def encode_client_frame(payload: bytes, opcode: int = 0x1, *, mask_key: bytes | 
     return header + key + masked
 
 
-def decode_frame_from_stream(read_fn) -> tuple[bool, int, bytes]:
+def _read_exact(read_fn, n: int) -> bytes:
+    """Read exactly n bytes via read_fn, raising WebSocketError on short read / EOF."""
+    if n == 0:
+        return b""
+    chunks: list[bytes] = []
+    remaining = n
+    while remaining > 0:
+        chunk = read_fn(remaining)
+        if not chunk:
+            raise WebSocketError(
+                f"Unexpected EOF while reading WebSocket frame (expected {n} bytes, got {n - remaining})."
+            )
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    return b"".join(chunks)
+
+
+def decode_frame_from_stream(read_fn, *, allow_masked: bool = True) -> tuple[bool, int, bytes]:
     """Read one RFC 6455 frame using read_fn(n) -> bytes."""
-    b0, b1 = read_fn(2)
+    hdr = _read_exact(read_fn, 2)
+    b0, b1 = hdr[0], hdr[1]
+    if b0 & 0x70:
+        raise WebSocketError("Invalid RFC 6455 frame: non-zero RSV bits without negotiated extension.")
     fin = bool(b0 & 0x80)
     opcode = b0 & 0x0F
     masked = bool(b1 & 0x80)
+    if masked and not allow_masked:
+        raise WebSocketError("Invalid RFC 6455 server frame: must not be masked.")
     length = b1 & 0x7F
     if length == 126:
-        (length,) = struct.unpack("!H", read_fn(2))
+        (length,) = struct.unpack("!H", _read_exact(read_fn, 2))
     elif length == 127:
-        (length,) = struct.unpack("!Q", read_fn(8))
+        (length,) = struct.unpack("!Q", _read_exact(read_fn, 8))
     if opcode >= 0x8 and (not fin or length > 125):
-        raise UniFiError("Invalid RFC 6455 control frame (must be unfragmented and <= 125 bytes).")
+        raise WebSocketError("Invalid RFC 6455 control frame (must be unfragmented and <= 125 bytes).")
     if length > MAX_FRAME_BYTES:
-        raise UniFiError(f"WebSocket frame exceeded safety cap ({MAX_FRAME_BYTES} bytes).")
-    mask_key = read_fn(4) if masked else b""
-    data = read_fn(length) if length else b""
+        raise WebSocketError(f"WebSocket frame exceeded safety cap ({MAX_FRAME_BYTES} bytes).")
+    mask_key = _read_exact(read_fn, 4) if masked else b""
+    data = _read_exact(read_fn, length) if length else b""
     if masked:
         data = bytes(b ^ mask_key[i % 4] for i, b in enumerate(data))
     return fin, opcode, data
 
 
-def _try_parse_frame(buf: bytearray) -> tuple[bool, int, bytes] | None:
+def _try_parse_frame(buf: bytearray, *, allow_masked: bool = False) -> tuple[bool, int, bytes] | None:
     """Attempt to parse one complete RFC 6455 frame from buf without consuming partial bytes."""
     available = len(buf)
     if available < 2:
         return None
     b0, b1 = buf[0], buf[1]
+    if b0 & 0x70:
+        raise WebSocketError("Invalid RFC 6455 frame: non-zero RSV bits without negotiated extension.")
     fin = bool(b0 & 0x80)
     opcode = b0 & 0x0F
     masked = bool(b1 & 0x80)
+    if masked and not allow_masked:
+        raise WebSocketError("Invalid RFC 6455 server frame: must not be masked.")
     length = b1 & 0x7F
     offset = 2
     if length == 126:
@@ -136,9 +171,9 @@ def _try_parse_frame(buf: bytearray) -> tuple[bool, int, bytes] | None:
         (length,) = struct.unpack_from("!Q", buf, 2)
         offset = 10
     if opcode >= 0x8 and (not fin or length > 125):
-        raise UniFiError("Invalid RFC 6455 control frame (must be unfragmented and <= 125 bytes).")
+        raise WebSocketError("Invalid RFC 6455 control frame (must be unfragmented and <= 125 bytes).")
     if length > MAX_FRAME_BYTES:
-        raise UniFiError(f"WebSocket frame exceeded safety cap ({MAX_FRAME_BYTES} bytes).")
+        raise WebSocketError(f"WebSocket frame exceeded safety cap ({MAX_FRAME_BYTES} bytes).")
     mask_len = 4 if masked else 0
     total = offset + mask_len + length
     if available < total:
@@ -213,8 +248,14 @@ def stream_protect_events(
 
     ws_url = build_protect_ws_url(console_url)
     parsed = urllib.parse.urlparse(ws_url)
-    if insecure and is_ubiquiti_cloud_host(ws_url):
-        raise InvalidTargetError("Refusing insecure=True for Ubiquiti cloud hosts (*.ui.com / ui.com).")
+    if insecure:
+        if is_ubiquiti_cloud_host(ws_url):
+            raise InvalidTargetError("Refusing insecure=True for Ubiquiti cloud hosts (*.ui.com / ui.com).")
+        if not is_allowed_insecure_local_host(ws_url):
+            raise InvalidTargetError(
+                f"Refusing insecure=True for non-local host in '{ws_url}'. "
+                "Only loopback, private/link-local IPs, single-label, or .local/.lan/.home.arpa/.internal hosts are allowed."
+            )
     port = parsed.port or 443
     path = parsed.path or "/"
 
@@ -283,10 +324,10 @@ def stream_protect_events(
                         return
                     raise
                 if not chunk:
-                    raise UniFiError("WebSocket handshake closed before response headers.")
+                    raise WebSocketError("WebSocket handshake closed before response headers.")
                 resp_buf.extend(chunk)
                 if len(resp_buf) > 65536:
-                    raise UniFiError("WebSocket handshake headers exceeded 64 KB.")
+                    raise WebSocketError("WebSocket handshake headers exceeded 64 KB.")
 
             header_bytes, leftover = bytes(resp_buf).split(b"\r\n\r\n", 1)
             header_lines = header_bytes.decode("iso-8859-1").split("\r\n")
@@ -297,7 +338,7 @@ def stream_protect_events(
                 or not status_parts[0].upper().startswith("HTTP/1.1")
                 or status_parts[1] != "101"
             ):
-                raise UniFiError(redact_secret(f"WebSocket upgrade rejected: {status_line}", secrets))
+                raise WebSocketError(redact_secret(f"WebSocket upgrade rejected: {status_line}", secrets))
 
             headers_multi: dict[str, list[str]] = {}
             for line in header_lines[1:]:
@@ -307,24 +348,25 @@ def stream_protect_events(
 
             upgrades = [v.lower() for v in headers_multi.get("upgrade", [])]
             if upgrades != ["websocket"]:
-                raise UniFiError("WebSocket handshake missing required 'Upgrade: websocket' header.")
+                raise WebSocketError("WebSocket handshake missing required 'Upgrade: websocket' header.")
             conn_tokens = {
                 tok.strip().lower()
                 for val in headers_multi.get("connection", [])
                 for tok in val.split(",")
             }
             if "upgrade" not in conn_tokens:
-                raise UniFiError("WebSocket handshake missing required 'Connection: Upgrade' header.")
+                raise WebSocketError("WebSocket handshake missing required 'Connection: Upgrade' header.")
             accepts = headers_multi.get("sec-websocket-accept", [])
             if len(accepts) != 1 or accepts[0] != expected_accept:
-                raise UniFiError("Invalid or duplicate Sec-WebSocket-Accept header during handshake.")
+                raise WebSocketError("Invalid or duplicate Sec-WebSocket-Accept header during handshake.")
             extensions = [v for v in headers_multi.get("sec-websocket-extensions", []) if v]
             if extensions:
-                raise UniFiError("Unexpected Sec-WebSocket-Extensions negotiated during handshake.")
+                raise WebSocketError("Unexpected Sec-WebSocket-Extensions negotiated during handshake.")
 
             recv_buf = bytearray(leftover)
             frag_buf = bytearray()
             frag_opcode: int | None = None
+            awaiting_pong = False
 
             while True:
                 if deadline is not None and time.monotonic() >= deadline:
@@ -334,25 +376,44 @@ def stream_protect_events(
                         pass
                     return
 
-                frame = _try_parse_frame(recv_buf)
+                frame = _try_parse_frame(recv_buf, allow_masked=False)
                 if frame is None:
                     sock.settimeout(_remaining_timeout(float(timeout_seconds), deadline))
                     try:
                         chunk = sock.recv(4096)
                     except socket.timeout:
-                        if deadline is not None and time.monotonic() >= deadline:
-                            return
+                        if deadline is not None:
+                            if time.monotonic() >= deadline:
+                                try:
+                                    sock.sendall(encode_client_frame(b"", opcode=0x8))
+                                except OSError:
+                                    pass
+                                return
+                            continue
+                        if awaiting_pong:
+                            raise WebSocketError(
+                                f"Protect WebSocket idle timeout: no data or Pong received after keepalive ping ({timeout_seconds}s)."
+                            )
+                        try:
+                            sock.sendall(encode_client_frame(b"keepalive", opcode=0x9))
+                        except OSError as exc:
+                            raise WebSocketError(
+                                redact_secret(f"Protect WebSocket keepalive ping failed: {exc}", secrets)
+                            ) from exc
+                        awaiting_pong = True
                         continue
                     if not chunk:
                         return
+                    awaiting_pong = False
                     recv_buf.extend(chunk)
                     continue
 
                 fin, opcode, payload = frame
 
-                if opcode == 0x8:  # Close -> echo Close
+                if opcode == 0x8:  # Close -> echo valid status code only
+                    close_payload = payload[:2] if len(payload) >= 2 else b""
                     try:
-                        sock.sendall(encode_client_frame(payload[:2], opcode=0x8))
+                        sock.sendall(encode_client_frame(close_payload, opcode=0x8))
                     except OSError:
                         pass
                     return
@@ -360,17 +421,18 @@ def stream_protect_events(
                     sock.sendall(encode_client_frame(payload[:125], opcode=0xA))
                     continue
                 if opcode == 0xA:  # Pong
+                    awaiting_pong = False
                     continue
                 if opcode >= 0x8:  # Reserved control opcode
-                    raise UniFiError(f"Unsupported WebSocket control opcode: {opcode:#x}.")
+                    raise WebSocketError(f"Unsupported WebSocket control opcode: {opcode:#x}.")
 
                 if opcode == 0x0:  # Continuation
                     if frag_opcode is None:
-                        raise UniFiError("Received unexpected WebSocket continuation frame.")
+                        raise WebSocketError("Received unexpected WebSocket continuation frame.")
                     if frag_opcode == 0x1:
                         frag_buf.extend(payload)
                         if len(frag_buf) > MAX_FRAME_BYTES:
-                            raise UniFiError("Fragmented WebSocket message exceeded safety cap.")
+                            raise WebSocketError("Fragmented WebSocket message exceeded safety cap.")
                         if fin:
                             text = bytes(frag_buf).decode("utf-8", errors="replace")
                             frag_buf.clear()
@@ -378,7 +440,10 @@ def stream_protect_events(
                             yield redact_secret(text, secrets)
                             count += 1
                             if max_events is not None and count >= max_events:
-                                sock.sendall(encode_client_frame(b"", opcode=0x8))
+                                try:
+                                    sock.sendall(encode_client_frame(b"", opcode=0x8))
+                                except OSError:
+                                    pass
                                 return
                     elif frag_opcode == 0x2:
                         if fin:
@@ -387,14 +452,17 @@ def stream_protect_events(
 
                 if opcode in (0x1, 0x2):
                     if frag_opcode is not None:
-                        raise UniFiError("Received interleaved WebSocket data frame before fragmentation ended.")
+                        raise WebSocketError("Received interleaved WebSocket data frame before fragmentation ended.")
                     if opcode == 0x1:
                         if fin:
                             text = payload.decode("utf-8", errors="replace")
                             yield redact_secret(text, secrets)
                             count += 1
                             if max_events is not None and count >= max_events:
-                                sock.sendall(encode_client_frame(b"", opcode=0x8))
+                                try:
+                                    sock.sendall(encode_client_frame(b"", opcode=0x8))
+                                except OSError:
+                                    pass
                                 return
                         else:
                             frag_opcode = 0x1
@@ -405,7 +473,7 @@ def stream_protect_events(
                             frag_opcode = 0x2
                     continue
 
-                raise UniFiError(f"Unsupported WebSocket data opcode: {opcode:#x}.")
+                raise WebSocketError(f"Unsupported WebSocket data opcode: {opcode:#x}.")
     except OSError as exc:
         raise UniFiError(redact_secret(f"Protect WebSocket error: {exc}", secrets)) from exc
     finally:

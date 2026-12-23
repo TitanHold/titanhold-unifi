@@ -266,6 +266,88 @@ class TestMockLabEndToEnd(unittest.TestCase):
             leftovers = list(Path(tmp).iterdir())
             self.assertEqual(leftovers, [], msg=f"Leaked temp files: {leftovers}")
 
+    def test_curl_sh_and_powershell_hardening(self) -> None:
+        curl_text = (ROOT / "scripts" / "snippets" / "curl.sh").read_text(encoding="utf-8")
+        self.assertNotIn("-fsSL", curl_text)
+        self.assertIn("--max-redirs 0", curl_text)
+        self.assertIn("--proto '=https'", curl_text)
+        self.assertIn("--proto-redir '=https'", curl_text)
+
+        ps_bytes = (ROOT / "scripts" / "snippets" / "powershell.ps1").read_bytes()
+        self.assertNotEqual(ps_bytes[:3], b"\xef\xbb\xbf")
+        self.assertNotIn(b"\r\n", ps_bytes)
+        ps_text = ps_bytes.decode("utf-8")
+        self.assertIn("function Assert-UniFiHttpsUrl", ps_text)
+        self.assertNotIn("[string]$Password", ps_text)
+        self.assertIn("[PSCredential]$Credential", ps_text)
+        self.assertIn(".GetNetworkCredential().Password", ps_text)
+        for line in ps_text.splitlines():
+            if "Invoke-RestMethod " in line or "Invoke-WebRequest " in line:
+                self.assertIn("-MaximumRedirection 0", line, msg=f"Missing -MaximumRedirection 0: {line}")
+
+        ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+        self.assertIn("shell: powershell", ci_text)
+        self.assertIn("shell: pwsh", ci_text)
+        self.assertGreaterEqual(ci_text.count("Invoke-ScriptAnalyzer"), 2)
+
+        if os.name == "nt":
+            self.skipTest("Skipping POSIX sh snippet checks on Windows; verified in ubuntu-latest CI")
+        sh_bin = shutil.which("sh")
+        curl_bin = shutil.which("curl")
+        if not sh_bin or not curl_bin:
+            self.skipTest("sh or curl not available")
+
+        # Validate _unifi_validate_https_url, %25 rejection, and control-char checks
+        check_sh = (
+            ". ./scripts/snippets/curl.sh; "
+            "_unifi_validate_https_url 'https://127.0.0.1:8443/' 'UNIFI_CONSOLE_URL'; "
+            "_unifi_validate_https_url 'https://[::1]:8443' 'UNIFI_CONSOLE_URL'; "
+            "for bad in 'http://127.0.0.1' 'https://user:pass@127.0.0.1' 'https://127.0.0.1?a=1' 'https://127.0.0.1#f' 'https://:443' 'https://[]' 'https://127.0.0.1 bad'; do "
+            "  if _unifi_validate_https_url \"$bad\" 'URL' 2>/dev/null; then echo \"ALLOWED:$bad\"; exit 1; fi; "
+            "done; "
+            "if _unifi_validate_https_url \"$(printf 'https://127.0.0.1\\t')\" 'URL' 2>/dev/null; then echo 'ALLOWED:TAB'; exit 1; fi; "
+            "if _unifi_validate_https_url \"$(printf 'https://127.0.0.1\\r')\" 'URL' 2>/dev/null; then echo 'ALLOWED:CR'; exit 1; fi; "
+            "if _unifi_validate_subpath '%252e%252e/legacy' 2>/dev/null; then echo 'ALLOWED:%25'; exit 1; fi; "
+            "if _unifi_validate_subpath 'a%25b' 2>/dev/null; then echo 'ALLOWED:a%25b'; exit 1; fi; "
+            "_unifi_validate_subpath 'assets/floor..plan.png'"
+        )
+        p_val = subprocess.run([sh_bin, "-c", check_sh], cwd=ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(p_val.returncode, 0, msg=f"stdout={p_val.stdout} stderr={p_val.stderr}")
+
+        # Verify curl.sh refuses to follow 302 redirect and leaks zero X-API-Key to sink
+        env = dict(os.environ)
+        env.update(self.lab.connection_info()["env"])
+        env["UNIFI_CONSOLE_URL"] = self.lab.base_url
+        env["UNIFI_ACCESS_URL"] = self.lab.base_url
+        before_hits = self.lab.redirect_sink_hits
+        redir_sh = (
+            ". ./scripts/snippets/curl.sh; "
+            "_unifi_curl_header_cfg 'X-API-Key' \"${UNIFI_API_KEY}\" | "
+            "_unifi_curl --cacert \"${UNIFI_CA_BUNDLE}\" -K - \"${UNIFI_CONSOLE_URL}/v1/redirect-trap\" >/dev/null"
+        )
+        subprocess.run([sh_bin, "-c", redir_sh], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(self.lab.redirect_sink_hits, before_hits, msg="curl.sh leaked request to redirect sink!")
+
+        # Verify unifi_access_doors wires UNIFI_LOCAL_CA_BUNDLE/UNIFI_CA_BUNDLE using a curl stub
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "curl"
+            stub.write_text("#!/usr/bin/env sh\nprintf '%s\\n' \"$*\"\n", encoding="utf-8")
+            stub.chmod(0o755)
+            stub_env = dict(env)
+            stub_env["PATH"] = str(tmp) + os.pathsep + stub_env.get("PATH", "")
+            stub_env["UNIFI_LOCAL_CA_BUNDLE"] = "/tmp/custom-local-ca.pem"
+            p_acc = subprocess.run(
+                [sh_bin, "-c", ". ./scripts/snippets/curl.sh; unifi_access_doors"],
+                cwd=ROOT,
+                env=stub_env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p_acc.returncode, 0, msg=p_acc.stderr)
+            self.assertIn("--cacert /tmp/custom-local-ca.pem", p_acc.stdout)
+            self.assertIn("--max-redirs 0", p_acc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

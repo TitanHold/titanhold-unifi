@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 import http.client
+import ipaddress
 import json
 import math
 import random
@@ -28,6 +29,27 @@ _READ_ONLY_POST_PATTERN = re.compile(r"^/(?:v1|ea)/isp-metrics/(?:5m|1h)/query\Z
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]+\Z")
 _ALLOWED_APPS = frozenset({"network", "protect", "access", "talk", "connect", "innerspace"})
 _FORBIDDEN_ENCODED_RE = re.compile(r"%(?:2e|2f|5c|7f|[01][0-9a-f])", re.IGNORECASE)
+_INSECURE_LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal")
+_SENSITIVE_RESPONSE_KEYS = frozenset(
+    {
+        "x_passphrase",
+        "wpa_psk",
+        "x_psk",
+        "radius_secret",
+        "x_password",
+        "x_iapp_key",
+        "x_mgmt_key",
+        "x_ssh_keys",
+        "ipsec_psk",
+        "snmp_community",
+        "private_key",
+        "cookie",
+        "set_cookie",
+        "x_csrf_token",
+        "authorization",
+        "x_api_key",
+    }
+)
 
 
 class UniFiError(Exception):
@@ -91,6 +113,41 @@ def redact_secret(text: str, secrets: Sequence[str] = ()) -> str:
     return pattern.sub("[REDACTED]", text)
 
 
+def _is_sensitive_key(key: str) -> bool:
+    return key.strip().lower().replace("-", "_") in _SENSITIVE_RESPONSE_KEYS
+
+
+def _scrub_sensitive_value(val: Any, secrets: Sequence[str]) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, list):
+        return ["[REDACTED]" for _ in val]
+    if isinstance(val, dict):
+        return {
+            (redact_secret(k, secrets) if isinstance(k, str) and secrets else k): "[REDACTED]"
+            for k in val
+        }
+    return "[REDACTED]"
+
+
+def redact_payload(obj: Any, secrets: Sequence[str] = ()) -> Any:
+    """Recursively scrub sensitive console-returned keys and explicit secret values."""
+    if isinstance(obj, str):
+        return redact_secret(obj, secrets) if secrets else obj
+    if isinstance(obj, list):
+        return [redact_payload(item, secrets) for item in obj]
+    if isinstance(obj, dict):
+        out: dict[Any, Any] = {}
+        for k, v in obj.items():
+            safe_k = redact_secret(k, secrets) if isinstance(k, str) and secrets else k
+            if isinstance(k, str) and _is_sensitive_key(k):
+                out[safe_k] = _scrub_sensitive_value(v, secrets)
+            else:
+                out[safe_k] = redact_payload(v, secrets)
+        return out
+    return obj
+
+
 def validate_https_url(url: str, *, allow_http: bool = False) -> str:
     """Validate and normalize a base URL, enforcing HTTPS by default."""
     cleaned = url.strip().rstrip("/")
@@ -129,6 +186,29 @@ def is_ubiquiti_cloud_host(url_or_host: str) -> bool:
         host = raw
     norm = host.strip().rstrip(".").lower()
     return norm == "ui.com" or norm.endswith(".ui.com")
+
+
+def is_allowed_insecure_local_host(url_or_host: str) -> bool:
+    """Return True only for loopback, private/link-local IPs, single-label, or LAN-suffix hosts."""
+    raw = (url_or_host or "").strip()
+    if "://" in raw:
+        host = urllib.parse.urlparse(raw).hostname or ""
+    else:
+        host = raw
+    norm = host.strip().strip("[]").rstrip(".").lower()
+    if not norm or is_ubiquiti_cloud_host(norm):
+        return False
+    try:
+        ip = ipaddress.ip_address(norm)
+    except ValueError:
+        if norm == "localhost" or "." not in norm:
+            return True
+        return norm.endswith(_INSECURE_LOCAL_SUFFIXES)
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_unspecified or ip.is_multicast:
+        return False
+    return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
 
 
 def _iteratively_unquote_checked(value: str, label: str, *, max_rounds: int = 8) -> str:
@@ -325,8 +405,14 @@ class UniFiClient:
     ) -> None:
         self._api_key = api_key.strip()
         self.base_url = validate_https_url(base_url, allow_http=allow_http)
-        if insecure and is_ubiquiti_cloud_host(self.base_url):
-            raise InvalidTargetError("Refusing insecure=True for Ubiquiti cloud hosts (*.ui.com / ui.com).")
+        if insecure:
+            if is_ubiquiti_cloud_host(self.base_url):
+                raise InvalidTargetError("Refusing insecure=True for Ubiquiti cloud hosts (*.ui.com / ui.com).")
+            if not is_allowed_insecure_local_host(self.base_url):
+                raise InvalidTargetError(
+                    f"Refusing insecure=True for non-local host in '{self.base_url}'. "
+                    "Only loopback, private/link-local IPs, single-label, or .local/.lan/.home.arpa/.internal hosts are allowed."
+                )
         if channel not in ("v1", "ea"):
             raise InvalidTargetError(f"Unsupported API channel '{channel}'; expected 'v1' or 'ea'.")
         if auth_scheme not in ("x-api-key", "bearer"):

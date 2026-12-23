@@ -463,5 +463,142 @@ class TestClient(unittest.TestCase):
             redir_srv.server_close()
 
 
+    def test_config_repr_redact_payload_and_local_ca_separation(self) -> None:
+        from unifiui.client import is_allowed_insecure_local_host, redact_payload
+        from unifiui.config import ALLOWED_DOTENV_KEYS, UniFiConfig
+
+        cfg = UniFiConfig(
+            api_key="cloud-secret-1",
+            local_api_key="local-secret-2",
+            access_token="access-secret-3",
+            legacy_pass="legacy-secret-4",
+            ca_bundle="/tmp/cloud.pem",
+            local_ca_bundle="/tmp/local.pem",
+        )
+        r = repr(cfg)
+        for sec in ("cloud-secret-1", "local-secret-2", "access-secret-3", "legacy-secret-4"):
+            self.assertNotIn(sec, r)
+        # Local prefers UNIFI_LOCAL_CA_BUNDLE; default api.ui.com ignores UNIFI_CA_BUNDLE
+        self.assertEqual(cfg.effective_local_ca_bundle(), "/tmp/local.pem")
+        self.assertIsNone(cfg.effective_cloud_ca_bundle())
+        self.assertEqual(cfg.effective_cloud_ca_bundle(allow_custom_cloud_host=True), "/tmp/cloud.pem")
+        # Fallback to ca_bundle for local when local_ca_bundle unset
+        cfg_fb = UniFiConfig(ca_bundle="/tmp/shared.pem", api_base_url="https://127.0.0.1:8443", allow_custom_cloud_host=True)
+        self.assertEqual(cfg_fb.effective_local_ca_bundle(), "/tmp/shared.pem")
+        self.assertEqual(cfg_fb.effective_cloud_ca_bundle(), "/tmp/shared.pem")
+
+        # Recursive redact_payload scrubs all console-returned sensitive keys and preserves safe fields
+        sample = {
+            "name": "Corp-WiFi",
+            "empty": None,
+            "x_passphrase": "pw1",
+            "wpa_psk": "pw2",
+            "x_psk": "pw3",
+            "radius_secret": "pw4",
+            "x_password": "pw5",
+            "x_iapp_key": "pw6",
+            "x_mgmt_key": "pw7",
+            "x_ssh_keys": ["ssh-rsa secret"],
+            "ipsec_psk": "pw8",
+            "snmp_community": "pw9",
+            "private_key": "pw10",
+            "cookie": "sid=pw11",
+            "Set-Cookie": "sid=pw12",
+            "X-CSRF-Token": "pw13",
+            "Authorization": "Bearer pw14",
+            "nested": [{"x-api-key": "pw15", "note": "has raw-tok"}],
+        }
+        scrubbed = redact_payload(sample, ("raw-tok",))
+        text = json.dumps(scrubbed)
+        for leak in (
+            "pw1", "pw2", "pw3", "pw4", "pw5", "pw6", "pw7", "ssh-rsa secret",
+            "pw8", "pw9", "pw10", "pw11", "pw12", "pw13", "pw14", "pw15", "raw-tok",
+        ):
+            self.assertNotIn(leak, text)
+        self.assertEqual(scrubbed["name"], "Corp-WiFi")
+        self.assertIsNone(scrubbed["empty"])
+
+        # UNIFI_OPENAPI_DIR and UNIFI_KNOWLEDGE_DIR removed from ALLOWED_DOTENV_KEYS
+        self.assertNotIn("UNIFI_OPENAPI_DIR", ALLOWED_DOTENV_KEYS)
+        self.assertNotIn("UNIFI_KNOWLEDGE_DIR", ALLOWED_DOTENV_KEYS)
+        with tempfile.TemporaryDirectory() as tmp:
+            env_p = Path(tmp) / ".env"
+            env_p.write_text(
+                "UNIFI_OPENAPI_DIR=/evil/oa\n"
+                "UNIFI_KNOWLEDGE_DIR=/evil/kb\n"
+                "UNIFI_CONSOLE_URL=https://192.0.2.99\n"
+                "UNIFI_ACCESS_URL=https://192.0.2.99:12445\n"
+                "UNIFI_LOCAL_CA_BUNDLE=/tmp/my-local.pem\n",
+                encoding="utf-8",
+            )
+            parsed = load_dotenv(env_p)
+            self.assertNotIn("UNIFI_OPENAPI_DIR", parsed)
+            self.assertNotIn("UNIFI_KNOWLEDGE_DIR", parsed)
+            self.assertEqual(parsed["UNIFI_LOCAL_CA_BUNDLE"], "/tmp/my-local.pem")
+
+            # Implicit CWD .env MUST NOT redirect process-env local/Access credentials
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                with mock.patch.dict(
+                    os.environ,
+                    {"UNIFI_LOCAL_API_KEY": "proc-loc-key", "UNIFI_ACCESS_TOKEN": "proc-acc-tok"},
+                    clear=True,
+                ):
+                    c_implicit = load_config(".env", explicit_env_file=False)
+                    self.assertEqual(c_implicit.console_url, "")
+                    self.assertEqual(c_implicit.access_url, "")
+                    # Explicit --env-file is permitted
+                    c_explicit = load_config(env_p, explicit_env_file=True)
+                    self.assertEqual(c_explicit.console_url, "https://192.0.2.99")
+                    self.assertEqual(c_explicit.access_url, "https://192.0.2.99:12445")
+                # Legacy credentials in process env must also block ambient CWD .env UNIFI_CONSOLE_URL
+                for legacy_env in (
+                    {"UNIFI_LEGACY_USER": "proc-user"},
+                    {"UNIFI_LEGACY_PASS": "proc-pass"},
+                ):
+                    with mock.patch.dict(os.environ, legacy_env, clear=True):
+                        c_leg = load_config(".env", explicit_env_file=False)
+                        self.assertEqual(c_leg.console_url, "", msg=f"Allowed CWD .env console_url for {legacy_env}")
+                # Process-env URL alongside process-env key is preserved even with CWD .env
+                with mock.patch.dict(
+                    os.environ,
+                    {"UNIFI_LOCAL_API_KEY": "proc-loc-key", "UNIFI_CONSOLE_URL": "https://127.0.0.1:8443"},
+                    clear=True,
+                ):
+                    c_proc = load_config(".env", explicit_env_file=False)
+                    self.assertEqual(c_proc.console_url, "https://127.0.0.1:8443")
+            finally:
+                os.chdir(old_cwd)
+
+        # insecure=True restricted to loopback/private/link-local/single-label/LAN suffix
+        for allowed in (
+            "https://127.0.0.1:8443",
+            "https://[::1]:8443",
+            "https://192.168.1.1",
+            "https://10.0.0.5",
+            "https://169.254.1.2",
+            "https://udm",
+            "https://unifi.local",
+            "https://gw.lan",
+            "https://router.home.arpa",
+            "https://ctrl.internal",
+        ):
+            self.assertTrue(is_allowed_insecure_local_host(allowed), msg=f"Should allow {allowed}")
+            UniFiClient(api_key="k", base_url=allowed, insecure=True, transport=FakeTransport([]))
+        for denied in (
+            "https://example.com",
+            "https://1.1.1.1",
+            "https://8.8.8.8",
+            "https://[::ffff:8.8.8.8]",
+            "https://0.0.0.0",
+            "https://224.0.0.1",
+            "https://api.ui.com",
+        ):
+            self.assertFalse(is_allowed_insecure_local_host(denied), msg=f"Should deny {denied}")
+            with self.assertRaises(InvalidTargetError, msg=f"Client allowed insecure=True for {denied}"):
+                UniFiClient(api_key="k", base_url=denied, insecure=True, transport=FakeTransport([]))
+
+
 if __name__ == "__main__":
     unittest.main()
