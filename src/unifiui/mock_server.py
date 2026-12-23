@@ -43,6 +43,7 @@ CN = titanhold-unifi-mock-local-ca
 [v3_ca]
 basicConstraints = critical,CA:TRUE
 keyUsage = critical,keyCertSign,cRLSign
+nameConstraints = critical,permitted;IP:127.0.0.1/255.255.255.255,permitted;DNS:localhost
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid:always,issuer
 """
@@ -647,9 +648,22 @@ class MockUniFiLab:
             def do_DELETE(self) -> None:  # noqa: N802
                 self._dispatch("DELETE")
 
-        srv = http.server.ThreadingHTTPServer(("127.0.0.1", self.http_port), Handler)
-        if self._ssl_ctx is not None:
-            srv.socket = self._ssl_ctx.wrap_socket(srv.socket, server_side=True)
+        ssl_ctx = self._ssl_ctx
+
+        class _PerConnTLSHTTPServer(http.server.ThreadingHTTPServer):
+            def process_request_thread(self, request: Any, client_address: Any) -> None:
+                if ssl_ctx is not None:
+                    try:
+                        orig_timeout = request.gettimeout()
+                        request.settimeout(5.0)
+                        request = ssl_ctx.wrap_socket(request, server_side=True)
+                        request.settimeout(orig_timeout)
+                    except (OSError, ssl.SSLError):
+                        self.shutdown_request(request)
+                        return
+                super().process_request_thread(request, client_address)
+
+        srv = _PerConnTLSHTTPServer(("127.0.0.1", self.http_port), Handler)
         self._http_srv = srv
         actual_http_port = srv.server_address[1]
         scheme = "https" if self.use_tls else "http"

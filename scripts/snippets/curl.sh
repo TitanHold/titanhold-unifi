@@ -44,9 +44,10 @@ _unifi_validate_https_url() {
       return 1
       ;;
   esac
+  _u_bs="$(printf '\134')"
   case "${_u}" in
-    *'?'*|*'#'*|*' '*)
-      printf '%s\n' "ERROR: ${_u_label} must not contain query strings, fragments, or whitespace." >&2
+    *"${_u_bs}"*|*'?'*|*'#'*|*' '*)
+      printf '%s\n' "ERROR: ${_u_label} must not contain query strings, fragments, backslashes, or whitespace." >&2
       return 1
       ;;
   esac

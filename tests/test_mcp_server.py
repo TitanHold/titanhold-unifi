@@ -457,6 +457,43 @@ class TestMCPServer(unittest.TestCase):
                 self.assertNotEqual(srv2.openapi_dir, Path(tmp) / "evil-oa")
                 self.assertNotEqual(srv2.knowledge_dir, Path(tmp) / "evil-kb")
 
+    def test_p2_stdin_batch_markdown_caps_and_ascii_output(self) -> None:
+        from unifiui.mcp_server import MAX_BATCH_SIZE, MAX_KNOWLEDGE_FILE_BYTES, MAX_STDIN_LINE_CHARS
+
+        srv = self._make_server()
+        # Batch array cap under 2025-03-26
+        srv.handle_message({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26"}})
+        too_big_batch = [{"jsonrpc": "2.0", "id": i, "method": "ping"} for i in range(MAX_BATCH_SIZE + 1)]
+        batch_err = srv.handle_message(too_big_batch)
+        assert isinstance(batch_err, dict)
+        self.assertEqual(batch_err["error"]["code"], -32600)
+
+        # Oversized stdin line rejected with -32600 and next line still processed cleanly
+        big_line = "x" * (MAX_STDIN_LINE_CHARS + 50) + "\n"
+        unicode_req = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "nope/caf\u00e9"}, ensure_ascii=False) + "\n"
+        stdout = io.StringIO()
+        self.assertEqual(srv.serve_stdio(stdin=io.StringIO(big_line + unicode_req), stdout=stdout), 0)
+        raw_out = stdout.getvalue()
+        self.assertTrue(raw_out.isascii(), msg="Expected ensure_ascii=True on custom stdout stream")
+        lines = [json.loads(line) for line in raw_out.splitlines()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["error"]["code"], -32600)
+        self.assertEqual(lines[1]["id"], 2)
+        self.assertEqual(lines[1]["error"]["code"], -32601)
+
+        # Oversized Markdown file (> 2 MiB) skipped transparently in unifi_search
+        with tempfile.TemporaryDirectory() as tmp:
+            kb_dir = Path(tmp) / "kb"
+            kb_dir.mkdir()
+            (kb_dir / "small.md").write_text("# Good\nmatchword\n", encoding="utf-8")
+            (kb_dir / "huge.md").write_bytes(b"matchword\n" + (b"a" * MAX_KNOWLEDGE_FILE_BYTES))
+            srv_kb = self._make_server(openapi_dir=Path(tmp) / "no-oa", knowledge_dir=kb_dir)
+            res = srv_kb.call_tool("unifi_search", {"query": "matchword", "scope": "knowledge"})
+            self.assertFalse(res["isError"])
+            body = json.loads(res["content"][0]["text"])
+            self.assertEqual([m["file"] for m in body["knowledge_matches"]], ["knowledge/small.md"])
+            self.assertEqual(body["knowledge_skipped"], ["knowledge/huge.md"])
+
 
 if __name__ == "__main__":
     unittest.main()

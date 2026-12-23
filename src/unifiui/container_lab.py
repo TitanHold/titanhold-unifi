@@ -229,13 +229,20 @@ def verify_container_stack(
     )
     unauth_status: int | None = None
     unauth_detail = ""
+    unauth_json_leaked = False
     try:
         unauth_client.request("GET", unauth_path)
         unauth_status = 200
         unauth_detail = "unexpected-200"
+        unauth_json_leaked = True
     except UniFiAPIError as exc:
         unauth_status = exc.status_code
-        unauth_detail = redact_secret(exc.message, secrets)
+        if exc.status_code == 200:
+            # Fresh unconfigured UniFi containers serve an HTML login/setup wizard page with HTTP 200.
+            unauth_detail = "non-json-200-login-or-setup-page"
+            unauth_json_leaked = False
+        else:
+            unauth_detail = redact_secret(exc.message, secrets)
     except UniFiError as exc:
         unauth_status = None
         unauth_detail = redact_secret(str(exc), secrets)
@@ -249,17 +256,15 @@ def verify_container_stack(
 
     issues: list[str] = []
     status = "ok"
-    if unauth_status == 200:
-        issues.append(f"Unauthenticated probe {unauth_path} unexpectedly returned HTTP 200.")
+    if unauth_json_leaked:
+        issues.append(f"Unauthenticated probe {unauth_path} unexpectedly returned JSON HTTP 200.")
         status = "fail"
     elif unauth_status is None:
         issues.append(f"Unauthenticated probe {unauth_path} did not return an HTTP status: {unauth_detail}")
-        if status == "ok":
-            status = "warn"
+        status = "fail"
     if not default_tls_rejected:
         issues.append(f"Default strict TLS check did not reject certificate ({default_tls_detail}).")
-        if status == "ok":
-            status = "warn"
+        status = "fail"
 
     report: dict[str, Any] = {
         "status": status,
@@ -277,6 +282,7 @@ def verify_container_stack(
             "path": unauth_path,
             "http_status": unauth_status,
             "detail": unauth_detail,
+            "api_json_leaked": unauth_json_leaked,
         },
     }
 

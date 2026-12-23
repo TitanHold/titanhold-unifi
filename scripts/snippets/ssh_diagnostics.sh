@@ -76,7 +76,7 @@ else:
           line = $0
           low = tolower(line)
           if (low ~ /"(pass|secret|psk|token|key|auth|community|shadow|priv)/ && line ~ /:/) {
-            sub(/:[[:space:]]*"(\\.|[^"\\])*"/, ": \"[REDACTED]\"", line)
+            gsub(/:[[:space:]]*"(\\.|[^"\\])*"/, ": \"[REDACTED]\"", line)
           }
           print line
         }
@@ -123,6 +123,13 @@ unifi_ssh_mca_dump_redacted() {
     set -eu
     target="${1:?Usage: unifi_ssh_mca_dump_redacted user@device-ip}"
     _unifi_validate_ssh_target "${target}"
-    ssh -- "${target}" 'mca-dump' | unifi_redact_mca_dump
+    _rc=0
+    _dump="$(ssh -- "${target}" 'mca-dump')" || _rc=$?
+    if [ "${_rc}" -ne 0 ]; then
+      exit "${_rc}"
+    fi
+    if [ -n "${_dump}" ]; then
+      printf '%s\n' "${_dump}" | unifi_redact_mca_dump
+    fi
   )
 }

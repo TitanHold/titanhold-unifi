@@ -219,6 +219,35 @@ class TestOpenApiTooling(unittest.TestCase):
             parsed = json.loads(p2.stdout)
             self.assertEqual(parsed["summary"]["added"], 1)
 
+    def test_p2_spec_url_and_recursion_bounds(self) -> None:
+        from unifiui.client import UniFiError
+        from unifiui.openapi import MAX_REF_DEPTH, _resolve_local_ref, load_openapi_spec
+
+        for bad_url in (
+            "https://developer.ui.com/spec.json\r\nX-Evil: 1",
+            "https://developer.ui.com/spec.json\x00",
+            "https://developer.ui.com\\@evil.example/spec.json",
+            "https://developer.ui.com/a b.json",
+            "https://developer.ui.com:99999/spec.json",
+            "https://developer.ui.com:abc/spec.json",
+        ):
+            with self.assertRaises(InvalidTargetError, msg=f"Allowed bad spec URL {bad_url!r}"):
+                validate_spec_url(bad_url)
+
+        # Deeply nested JSON raises UniFiError instead of raw RecursionError
+        with tempfile.TemporaryDirectory() as tmp:
+            deep_p = Path(tmp) / "deep.json"
+            deep_p.write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+            with self.assertRaises(UniFiError):
+                load_openapi_spec(deep_p)
+
+        # Deep non-cyclic $ref chain exceeding MAX_REF_DEPTH returns None
+        chain_len = MAX_REF_DEPTH + 5
+        defs = {f"R{i}": {"$ref": f"#/components/schemas/R{i + 1}"} for i in range(chain_len)}
+        defs[f"R{chain_len}"] = {"type": "object"}
+        spec = {"components": {"schemas": defs}, "paths": {}}
+        self.assertIsNone(_resolve_local_ref(spec, {"$ref": "#/components/schemas/R0"}))
+
 
 if __name__ == "__main__":
     unittest.main()

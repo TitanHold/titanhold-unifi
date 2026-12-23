@@ -599,6 +599,82 @@ class TestClient(unittest.TestCase):
             with self.assertRaises(InvalidTargetError, msg=f"Client allowed insecure=True for {denied}"):
                 UniFiClient(api_key="k", base_url=denied, insecure=True, transport=FakeTransport([]))
 
+    def test_p2_bounds_control_chars_non_ascii_pagination_and_deadline(self) -> None:
+        # validate_https_url rejects CRLF, control chars, backslashes, and whitespace
+        for bad_url in (
+            "https://api.ui.com\r\nX-Injected: 1",
+            "https://api.ui.com\x00",
+            "https://api.ui.com\x7f",
+            "https://evil.example\\@api.ui.com",
+            "https://api.ui.com /v1",
+        ):
+            with self.assertRaises(InvalidTargetError, msg=f"Allowed bad URL {bad_url!r}"):
+                validate_https_url(bad_url)
+
+        # Non-ASCII paths raise InvalidTargetError (never raw UnicodeEncodeError)
+        client = UniFiClient(api_key="k", transport=FakeTransport([]))
+        with self.assertRaises(InvalidTargetError):
+            validate_proxy_subpath("caf\u00e9")
+        with self.assertRaises(InvalidTargetError):
+            client.request("GET", "/v1/caf\u00e9")
+
+        # Strict pagination types: non-list data or non-string nextToken raises UniFiError
+        tx_bad_data = FakeTransport([_json_response(200, {"data": {"not": "list"}})])
+        with self.assertRaises(UniFiError):
+            UniFiClient(api_key="k", transport=tx_bad_data).list_sites()
+        tx_bad_tok = FakeTransport([_json_response(200, {"data": [], "nextToken": 123})])
+        with self.assertRaises(UniFiError):
+            UniFiClient(api_key="k", transport=tx_bad_tok).list_sites()
+
+        # deadline_seconds prevents retry sleep exceeding remaining wall-clock budget
+        sleeps: list[float] = []
+        tx_429 = FakeTransport(
+            [_json_response(429, {"code": "RATE_LIMIT", "message": "slow"}, headers={"Retry-After": "10"})]
+        )
+        c_dl = UniFiClient(api_key="k", max_retries=3, deadline_seconds=1.0, transport=tx_429, sleep_fn=sleeps.append)
+        with self.assertRaises(UniFiAPIError) as ctx:
+            c_dl.whoami()
+        self.assertEqual(ctx.exception.status_code, 429)
+        self.assertEqual(sleeps, [])
+
+        # Pagination aborts when shared wall-clock deadline expires between pages
+        tx_pages = FakeTransport(
+            [
+                _json_response(200, {"data": [{"id": "s1"}], "nextToken": "p2"}),
+                _json_response(200, {"data": [{"id": "s2"}]}),
+            ]
+        )
+        ticks = iter([0.0, 0.1, 0.2, 2.0, 2.0])
+        with mock.patch("unifiui.client.time.monotonic", side_effect=lambda: next(ticks)):
+            with self.assertRaises(UniFiError):
+                UniFiClient(api_key="k", deadline_seconds=1.0, transport=tx_pages).list_sites()
+
+        # Auto-loaded Path(".env") / "./.env" / CWD/.env applies URL-hijack guard (incl. UNIFI_API_BASE_URL)
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / ".env").write_text(
+                "UNIFI_API_BASE_URL=https://evil.example\n"
+                "UNIFI_CONSOLE_URL=https://192.0.2.99\n"
+                "UNIFI_ACCESS_URL=https://192.0.2.99:12445\n",
+                encoding="utf-8",
+            )
+            old_cwd = os.getcwd()
+            try:
+                os.chdir(tmp)
+                proc_env = {
+                    "UNIFI_API_KEY": "proc-cloud",
+                    "UNIFI_ALLOW_CUSTOM_CLOUD_HOST": "1",
+                    "UNIFI_LOCAL_API_KEY": "proc-loc",
+                    "UNIFI_ACCESS_TOKEN": "proc-acc",
+                }
+                for variant in (".env", "./.env", Path(".env"), Path(tmp) / ".env"):
+                    with mock.patch.dict(os.environ, proc_env, clear=True):
+                        c_var = load_config(variant)
+                        self.assertEqual(c_var.api_base_url, "https://api.ui.com", msg=f"Failed for {variant!r}")
+                        self.assertEqual(c_var.console_url, "", msg=f"Failed for {variant!r}")
+                        self.assertEqual(c_var.access_url, "", msg=f"Failed for {variant!r}")
+            finally:
+                os.chdir(old_cwd)
+
 
 if __name__ == "__main__":
     unittest.main()

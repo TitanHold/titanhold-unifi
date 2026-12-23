@@ -23,8 +23,8 @@
    - Rotate keys immediately if exposed or when retiring an automation host.
 3. **TLS verification:**
    - Keep TLS certificate verification **always enabled** for `https://api.ui.com`.
-   - For local consoles using self-signed certificates, export the console CA cert and pass `--ca-bundle <path>` (or `UNIFI_CA_BUNDLE`).
-   - Only pass `--insecure` on a trusted private LAN/VPN when the user explicitly requests it.
+   - For local consoles using self-signed certificates, export the console CA cert and set `UNIFI_LOCAL_CA_BUNDLE` (preferred) or `UNIFI_CA_BUNDLE` (and pass `--ca-bundle <path>` on `unifi_protect_ws.py` / `unifi_container_verify.py`).
+   - Only pass `--insecure-local` on a trusted private LAN/VPN when the user explicitly requests it.
 4. **Safe mutation checklist:**
    - Read current state first (and save a snapshot under gitignored `exports/` if changing firewall/VLAN/Wi-Fi/ACL/SD-WAN configs).
    - Confirm exact target `consoleId`, `siteId`, or device MAC/hostname.

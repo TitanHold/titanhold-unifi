@@ -23,6 +23,7 @@ DEFAULT_CLOUD_HOSTS = frozenset({"api.ui.com"})
 CLOUD_CONNECTOR_MAX_TIMEOUT_S = 25.0
 CLOUD_CONNECTOR_MAX_BODY_BYTES = 10 * 1024 * 1024
 MAX_RETRY_AFTER_S = 60.0
+DEFAULT_REQUEST_DEADLINE_S = 60.0
 
 _READ_ONLY_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _READ_ONLY_POST_PATTERN = re.compile(r"^/(?:v1|ea)/isp-metrics/(?:5m|1h)/query\Z")
@@ -150,7 +151,13 @@ def redact_payload(obj: Any, secrets: Sequence[str] = ()) -> Any:
 
 def validate_https_url(url: str, *, allow_http: bool = False) -> str:
     """Validate and normalize a base URL, enforcing HTTPS by default."""
+    if not isinstance(url, str):
+        raise InvalidTargetError("URL must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise InvalidTargetError("URL must not contain control characters.")
     cleaned = url.strip().rstrip("/")
+    if "\\" in cleaned or any(ch.isspace() for ch in cleaned):
+        raise InvalidTargetError(f"URL must not contain backslashes or whitespace: '{cleaned}'.")
     parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme not in (("https", "http") if allow_http else ("https",)):
         raise InvalidTargetError(
@@ -232,6 +239,8 @@ def validate_proxy_subpath(subpath: str) -> str:
         raise InvalidTargetError("Proxy subpath must be a string.")
     if any(ord(ch) < 32 or ord(ch) == 127 for ch in subpath):
         raise InvalidTargetError("Proxy subpath contains disallowed characters.")
+    if not subpath.isascii():
+        raise InvalidTargetError("Proxy subpath must contain only ASCII characters.")
     cleaned = subpath.strip()
     if cleaned.startswith("/"):
         cleaned = cleaned[1:]
@@ -402,6 +411,7 @@ class UniFiClient:
         use_env_proxies: bool = False,
         transport: Transport | None = None,
         sleep_fn: Callable[[float], None] = time.sleep,
+        deadline_seconds: float | None = None,
     ) -> None:
         self._api_key = api_key.strip()
         self.base_url = validate_https_url(base_url, allow_http=allow_http)
@@ -421,6 +431,13 @@ class UniFiClient:
         self.channel = channel
         self.auth_scheme = auth_scheme
         self.timeout_seconds = max(1.0, float(timeout_seconds))
+        if deadline_seconds is None:
+            self.deadline_seconds = max(self.timeout_seconds, DEFAULT_REQUEST_DEADLINE_S)
+        else:
+            dval = float(deadline_seconds)
+            if not math.isfinite(dval):
+                raise InvalidTargetError("deadline_seconds must be finite.")
+            self.deadline_seconds = max(0.1, dval)
         self.max_retries = max(0, int(max_retries))
         self.allow_writes = bool(allow_writes)
         self.max_response_bytes = max_response_bytes
@@ -486,8 +503,10 @@ class UniFiClient:
         params: Mapping[str, Any] | None = None,
         body: Any | None = None,
         timeout: float | None = None,
+        deadline_seconds: float | None = None,
+        _deadline_at: float | None = None,
     ) -> Any:
-        """Execute an API request with read-only enforcement, retries, and redaction."""
+        """Execute an API request with read-only enforcement, retries, deadline, and redaction."""
         verb = method.upper()
         norm_path = validate_api_path(path)
         if not self.allow_writes and not is_read_only_request(verb, norm_path):
@@ -499,11 +518,24 @@ class UniFiClient:
         payload = json.dumps(body).encode("utf-8") if body is not None else None
         headers = self._auth_headers(has_body=payload is not None)
         req_timeout = self.timeout_seconds if timeout is None else max(1.0, float(timeout))
+        if _deadline_at is not None:
+            deadline_at = _deadline_at
+        elif deadline_seconds is not None:
+            dval = float(deadline_seconds)
+            if not math.isfinite(dval):
+                raise InvalidTargetError("deadline_seconds must be finite.")
+            deadline_at = time.monotonic() + max(0.1, dval)
+        else:
+            deadline_at = time.monotonic() + self.deadline_seconds
 
         attempt = 0
         while True:
+            remaining = deadline_at - time.monotonic()
+            if remaining <= 0:
+                raise UniFiError(f"Request deadline exceeded for {verb} {norm_path}.")
+            attempt_timeout = min(req_timeout, remaining)
             try:
-                resp = self._transport(verb, url, headers, payload, req_timeout)
+                resp = self._transport(verb, url, headers, payload, attempt_timeout)
             except UniFiError as exc:
                 raise UniFiError(redact_secret(str(exc), self._secrets())) from exc
 
@@ -529,6 +561,9 @@ class UniFiClient:
                     delay = max(0.25, retry_after) + random.uniform(0.0, 0.25)
                 else:
                     delay = min(16.0, (0.5 * (2**attempt))) + random.uniform(0.0, 0.25)
+                remaining_after = deadline_at - time.monotonic()
+                if remaining_after <= 0 or delay >= remaining_after:
+                    raise self._parse_error(resp, retry_after)
                 attempt += 1
                 self._sleep(delay)
                 continue
@@ -569,28 +604,41 @@ class UniFiClient:
         params: Mapping[str, Any] | None = None,
         page_size: int | None = None,
         max_pages: int = 100,
+        deadline_seconds: float | None = None,
     ) -> Iterator[dict[str, Any]]:
         """Yield items across nextToken-paginated Site Manager API responses."""
         query: dict[str, Any] = dict(params or {})
         if page_size is not None:
             query["pageSize"] = int(page_size)
+        if deadline_seconds is not None:
+            dval = float(deadline_seconds)
+            if not math.isfinite(dval):
+                raise InvalidTargetError("deadline_seconds must be finite.")
+            deadline_at = time.monotonic() + max(0.1, dval)
+        else:
+            deadline_at = time.monotonic() + self.deadline_seconds
 
         seen_tokens: set[str] = set()
         next_token: str | None = None
         for _ in range(max(1, max_pages)):
+            if time.monotonic() >= deadline_at:
+                raise UniFiError(f"Pagination aborted: deadline exceeded on {path}.")
             if next_token:
                 query["nextToken"] = next_token
-            envelope = self.request("GET", path, params=query)
+            envelope = self.request("GET", path, params=query, _deadline_at=deadline_at)
             if not isinstance(envelope, dict):
                 raise UniFiError(f"Expected JSON object envelope from {path}.")
             data = envelope.get("data", [])
-            if isinstance(data, list):
-                for item in data:
-                    if isinstance(item, dict):
-                        yield item
+            if not isinstance(data, list):
+                raise UniFiError(f"Expected list 'data' in paginated response from {path}.")
+            for item in data:
+                if isinstance(item, dict):
+                    yield item
             token = envelope.get("nextToken")
-            if not token or not isinstance(token, str):
+            if token is None or token == "":
                 return
+            if not isinstance(token, str):
+                raise UniFiError(f"Expected string 'nextToken' in paginated response from {path}.")
             if token in seen_tokens:
                 raise UniFiError(f"Pagination aborted: repeated nextToken on {path}.")
             seen_tokens.add(token)
