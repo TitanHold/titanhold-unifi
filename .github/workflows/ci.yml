@@ -8,12 +8,19 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test-unix:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository (SHA-256 compatible)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Byte-compile Python sources
@@ -52,9 +59,12 @@ jobs:
 
   test-windows-ps51:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout repository (SHA-256 compatible)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Byte-compile Python sources
@@ -109,7 +119,7 @@ jobs:
           }
           $okUrl = Assert-UniFiHttpsUrl -Url 'https://192.168.1.1:8443/' -Label 'ConsoleUrl'
           if ($okUrl -ne 'https://192.168.1.1:8443') { throw "Unexpected normalized URL: $okUrl" }
-          foreach ($badUrl in @('http://192.168.1.1', 'https://user:pass@192.168.1.1', 'https://192.168.1.1?a=1', 'https://192.168.1.1#f', "https://192.168.1.1`r`n")) {
+          foreach ($badUrl in @('http://192.168.1.1', 'https://user:pass@192.168.1.1', 'https://192.168.1.1?a=1', 'https://192.168.1.1#f', 'https://192.168.1.1\evil', "https://192.168.1.1`r`n")) {
             $threw = $false
             try { [void](Assert-UniFiHttpsUrl -Url $badUrl -Label 'ConsoleUrl') } catch { $threw = $true }
             if (-not $threw) { throw "Expected Assert-UniFiHttpsUrl to reject: $badUrl" }

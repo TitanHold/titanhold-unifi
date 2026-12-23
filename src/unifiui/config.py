@@ -185,9 +185,22 @@ def load_config(
         merged.update(load_dotenv(env_file, mutate_environ=False))
     merged.update(base_env)
 
-    is_explicit = (env_file is not None and env_file != ".env") if explicit_env_file is None else bool(explicit_env_file)
+    if explicit_env_file is None:
+        if env_file is None:
+            is_explicit = False
+        else:
+            env_p = Path(env_file)
+            try:
+                is_cwd_dotenv = env_p == Path(".env") or env_p.resolve() == (Path.cwd() / ".env").resolve()
+            except OSError:
+                is_cwd_dotenv = env_p == Path(".env")
+            is_explicit = not is_cwd_dotenv
+    else:
+        is_explicit = bool(explicit_env_file)
     if not is_explicit and env_file is not None and environ is None:
         # Prevent an ambient CWD .env from redirecting credentials supplied in process env.
+        if (base_env.get("UNIFI_API_KEY") or "").strip() and "UNIFI_API_BASE_URL" not in base_env:
+            merged.pop("UNIFI_API_BASE_URL", None)
         has_proc_console_cred = any(
             (base_env.get(k) or "").strip()
             for k in ("UNIFI_LOCAL_API_KEY", "UNIFI_LEGACY_USER", "UNIFI_LEGACY_PASS")

@@ -19,6 +19,8 @@ services:
     environment:
       - UOS_SYSTEM_IP=${UOS_SYSTEM_IP:-127.0.0.1}
     volumes:
+      # High privilege: requires writable host cgroup v2 (/sys/fs/cgroup:rw), cgroup: host, NET_RAW, NET_ADMIN.
+      # Run ONLY on a dedicated VM or disposable test host, never on a shared multi-tenant production host.
       - /sys/fs/cgroup:/sys/fs/cgroup:rw
       - uos-persistent:/persistent
       - uos-var-log:/var/log
@@ -30,9 +32,9 @@ services:
     ports:
       - "${UNIFI_BIND_ADDR:-127.0.0.1}:${UNIFI_OS_HTTPS_PORT:-11443}:443"
       # Optional LAN device adoption / STUN ports (uncomment only on a trusted LAN):
-      # - "8080:8080"
-      # - "3478:3478/udp"
-      # - "10001:10002/udp"
+      # - "${UNIFI_BIND_ADDR:-127.0.0.1}:8080:8080"
+      # - "${UNIFI_BIND_ADDR:-127.0.0.1}:3478:3478/udp"
+      # - "${UNIFI_BIND_ADDR:-127.0.0.1}:10001:10001/udp"
     healthcheck:
       test: ["CMD-SHELL", "curl --fail http://127.0.0.1/api/ping || exit 1"]
       interval: 30s

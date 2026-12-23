@@ -27,6 +27,7 @@ _SECRET_PATTERNS = (
     re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
     re.compile(r"\bghp_[A-Za-z0-9]{30,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{30,}\b"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
 )
 
 
@@ -106,6 +107,7 @@ class TestRepoStructure(unittest.TestCase):
         import shutil
         import subprocess
         import sys
+        import tempfile
 
         sample = json.dumps(
             {
@@ -222,18 +224,74 @@ class TestRepoStructure(unittest.TestCase):
         self.assertEqual(iso_proc.returncode, 0, msg=iso_proc.stderr)
         self.assertIn("CALLER_TRAP", iso_proc.stdout)
 
+        # 4. curl.sh _unifi_validate_https_url rejects backslashes
+        bs_script = '. ./scripts/snippets/curl.sh; _unifi_validate_https_url "https://192.168.1.1\\\\evil" "URL"'
+        bs_proc = subprocess.run([sh_bin, "-c", bs_script], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+        self.assertNotEqual(bs_proc.returncode, 0, msg="Expected backslash URL to be rejected")
+
+        # 5. awk fallback in ssh_diagnostics.sh uses gsub to redact multiple values on one line
+        with tempfile.TemporaryDirectory() as empty_bin:
+            awk_bin = shutil.which("awk")
+            if awk_bin:
+                os.symlink(awk_bin, Path(empty_bin) / "awk")
+                awk_env = {"PATH": empty_bin}
+                multi_line = '{"x_password": "secret-one", "wpa_psk": "secret-two"}\n'
+                awk_proc = subprocess.run(
+                    [sh_bin, "-c", ". ./scripts/snippets/ssh_diagnostics.sh && unifi_redact_mca_dump"],
+                    cwd=ROOT,
+                    env=awk_env,
+                    input=multi_line,
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(awk_proc.returncode, 0, msg=awk_proc.stderr)
+                self.assertNotIn("secret-one", awk_proc.stdout)
+                self.assertNotIn("secret-two", awk_proc.stdout)
+
+        # 6. unifi_ssh_mca_dump_redacted preserves non-zero ssh exit code instead of masking via pipe
+        ssh_fail_script = (
+            '. ./scripts/snippets/ssh_diagnostics.sh; '
+            'ssh() { printf "%s\\n" "{\\"x_password\\":\\"leak\\"}"; return 42; }; '
+            'unifi_ssh_mca_dump_redacted admin@127.0.0.1'
+        )
+        ssh_proc = subprocess.run([sh_bin, "-c", ssh_fail_script], cwd=ROOT, env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(ssh_proc.returncode, 42, msg=f"Expected ssh rc 42, got {ssh_proc.returncode}")
+        self.assertNotIn("leak", ssh_proc.stdout)
+
     def test_relative_markdown_links(self) -> None:
+        root_resolved = ROOT.resolve()
         md_files = list(ROOT.glob("*.md")) + list((ROOT / "rules").glob("*.md"))
         md_files += list((ROOT / "docs").glob("*.md"))
         md_files += list((ROOT / "skills").rglob("*.md"))
         md_files += list((ROOT / "knowledge").rglob("*.md"))
+        md_files += list((ROOT / "containers").rglob("*.md"))
         for md_file in md_files:
             content = md_file.read_text(encoding="utf-8")
             for target in _MD_LINK_RE.findall(content):
                 if target.startswith(("http://", "https://", "mailto:")):
                     continue
                 resolved = (md_file.parent / target).resolve()
+                self.assertTrue(
+                    resolved.is_relative_to(root_resolved),
+                    msg=f"Link '{target}' in {md_file} escapes repository root",
+                )
                 self.assertTrue(resolved.exists(), msg=f"Broken link '{target}' in {md_file}")
+
+    def test_lf_endings_and_ps1_hygiene(self) -> None:
+        for path in ROOT.rglob("*"):
+            if not path.is_file():
+                continue
+            if any(part in {".git", "__pycache__", ".venv", "audits", "exports"} for part in path.parts):
+                continue
+            if path.suffix.lower() in {".png", ".jpg", ".webp", ".pdf", ".bat", ".cmd"}:
+                continue
+            self.assertNotIn(b"\r\n", path.read_bytes(), msg=f"CRLF line ending found in {path}")
+
+        ps_text = (ROOT / "scripts" / "snippets" / "powershell.ps1").read_text(encoding="utf-8")
+        self.assertTrue(ps_text.isascii(), msg="powershell.ps1 must be pure ASCII for PS 5.1 BOM-free compatibility")
+        self.assertIn("/v1/isp-metrics/${MetricType}?duration=$safeDuration", ps_text)
+        self.assertNotIn("/v1/isp-metrics/$MetricType?duration=", ps_text)
 
     def test_no_committed_secrets(self) -> None:
         for path in ROOT.rglob("*"):

@@ -51,6 +51,9 @@ DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 
 MAX_DETAIL_CHARS = 16_000
 MAX_OUTPUT_CHARS = 60_000
+MAX_STDIN_LINE_CHARS = 1024 * 1024
+MAX_BATCH_SIZE = 20
+MAX_KNOWLEDGE_FILE_BYTES = 2 * 1024 * 1024
 _ALLOWED_APPS = ("network", "protect", "access", "talk", "connect", "innerspace")
 _ALLOWED_SURFACES = ("site_manager", "cloud_connector", "local_integration", "access_local")
 _ALLOWED_METHODS = ("GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE")
@@ -435,6 +438,7 @@ class UniFiMCPServer:
                     break
 
         knowledge_matches: list[dict[str, Any]] = []
+        knowledge_skipped: list[str] = []
         needle = query.strip().lower()
         if scope in ("all", "knowledge") and self.knowledge_dir.is_dir() and (needle or app_needle):
             for md_file in sorted(self.knowledge_dir.rglob("*.md")):
@@ -444,6 +448,9 @@ class UniFiMCPServer:
                 if app_needle and app_needle not in rel.lower():
                     continue
                 try:
+                    if md_file.stat().st_size > MAX_KNOWLEDGE_FILE_BYTES:
+                        knowledge_skipped.append(f"knowledge/{rel}")
+                        continue
                     lines = md_file.read_text(encoding="utf-8").splitlines()
                 except (OSError, UnicodeDecodeError):
                     continue
@@ -479,6 +486,8 @@ class UniFiMCPServer:
         }
         if spec_errors:
             payload["spec_errors"] = spec_errors
+        if knowledge_skipped:
+            payload["knowledge_skipped"] = knowledge_skipped
         if scope in ("all", "openapi") and not specs_loaded:
             payload["hint"] = (
                 "No cached OpenAPI JSON specs found in openapi_dir. "
@@ -878,6 +887,15 @@ class UniFiMCPServer:
                         "message": f"Invalid Request: JSON-RPC batching not supported under {self.negotiated_protocol_version}.",
                     },
                 }
+            if len(message) > MAX_BATCH_SIZE:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": f"Invalid Request: batch array exceeded maximum size of {MAX_BATCH_SIZE}.",
+                    },
+                }
             responses = [resp for item in message if (resp := self._handle_single_message(item)) is not None]
             return responses or None
         return self._handle_single_message(message)
@@ -889,26 +907,49 @@ class UniFiMCPServer:
             _configure_utf8_stream(sys.stdout)
         in_stream = sys.stdin if stdin is None else stdin
         out_stream = sys.stdout if stdout is None else stdout
+        enc = (getattr(out_stream, "encoding", None) or "").lower().replace("_", "-")
+        use_ensure_ascii = stdout is not None or enc not in ("utf-8", "utf8")
 
-        for raw_line in in_stream:
+        while True:
+            raw_line = in_stream.readline(MAX_STDIN_LINE_CHARS + 1)
+            if not raw_line:
+                break
+            if len(raw_line) > MAX_STDIN_LINE_CHARS:
+                if not raw_line.endswith("\n"):
+                    while True:
+                        chunk = in_stream.readline(MAX_STDIN_LINE_CHARS)
+                        if not chunk or chunk.endswith("\n"):
+                            break
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {
+                        "code": -32600,
+                        "message": f"Invalid Request: line exceeded maximum length of {MAX_STDIN_LINE_CHARS} characters.",
+                    },
+                }
+                out_stream.write(json.dumps(err_resp, ensure_ascii=use_ensure_ascii) + "\n")
+                out_stream.flush()
+                continue
             line = raw_line.lstrip("\ufeff").strip()
             if not line:
                 continue
             try:
                 msg = json.loads(line)
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, RecursionError) as exc:
+                detail = exc.msg if isinstance(exc, json.JSONDecodeError) else "nesting depth exceeded"
                 err_resp = {
                     "jsonrpc": "2.0",
                     "id": None,
-                    "error": {"code": -32700, "message": f"Parse error: {exc.msg}"},
+                    "error": {"code": -32700, "message": f"Parse error: {detail}"},
                 }
-                out_stream.write(json.dumps(err_resp, ensure_ascii=False) + "\n")
+                out_stream.write(json.dumps(err_resp, ensure_ascii=use_ensure_ascii) + "\n")
                 out_stream.flush()
                 continue
 
             response = self.handle_message(msg)
             if response is not None:
-                out_stream.write(json.dumps(response, ensure_ascii=False) + "\n")
+                out_stream.write(json.dumps(response, ensure_ascii=use_ensure_ascii) + "\n")
                 out_stream.flush()
         return 0
 

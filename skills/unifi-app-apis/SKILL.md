@@ -22,7 +22,7 @@ Choose the matching application surface and base URL before drafting requests or
 ## Guardrails
 
 - Confirm against the live OpenAPI spec on `developer.ui.com` or the console before mutating firewall policies, VLANs, Wi-Fi broadcasts, ACL rules, PoE ports, camera settings, or door unlocks.
-- Never disable TLS verification against `api.ui.com`; on local consoles with self-signed certs, prefer `--ca-bundle <pem>` over `--insecure`.
+- Never disable TLS verification against `api.ui.com`; on local consoles with self-signed certs, prefer `UNIFI_LOCAL_CA_BUNDLE` / `--ca-bundle <pem>` (`unifi_protect_ws.py`, `unifi_container_verify.py`) over `--insecure-local`.
 - Back up site/console settings or snapshot the current resource JSON before any write operation.
 
 ## References

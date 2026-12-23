@@ -16,6 +16,7 @@ from .client import InvalidTargetError, UniFiError
 
 DEFAULT_ALLOWED_SPEC_HOSTS = frozenset({"developer.ui.com", "api.ui.com", "unifi.ui.com"})
 MAX_SPEC_BYTES = 20 * 1024 * 1024
+MAX_REF_DEPTH = 32
 _HTTP_METHODS = frozenset({"get", "post", "put", "patch", "delete", "head", "options"})
 
 
@@ -59,6 +60,8 @@ def load_openapi_spec(path: str | Path, *, max_bytes: int = MAX_SPEC_BYTES) -> d
         data = json.loads(raw_text)
     except json.JSONDecodeError as exc:
         raise UniFiError(f"Invalid JSON in OpenAPI document at '{path}': {exc.msg}") from exc
+    except RecursionError as exc:
+        raise UniFiError(f"OpenAPI JSON document at '{path}' exceeded maximum nesting depth.") from exc
     if not isinstance(data, dict) or not isinstance(data.get("paths"), dict):
         raise UniFiError(f"Invalid OpenAPI JSON document at '{path}': missing object 'paths'.")
     return data
@@ -69,8 +72,11 @@ def _resolve_local_ref(
     obj: Any,
     *,
     _seen: frozenset[str] = frozenset(),
+    _depth: int = 0,
 ) -> dict[str, Any] | None:
-    """Resolve local JSON Pointer $ref ('#/...') safely with cycle protection."""
+    """Resolve local JSON Pointer $ref ('#/...') safely with cycle and depth protection."""
+    if _depth > MAX_REF_DEPTH:
+        return None
     if not isinstance(obj, dict):
         return None
     ref = obj.get("$ref")
@@ -86,7 +92,7 @@ def _resolve_local_ref(
         node = node[token]
     if not isinstance(node, dict):
         return None
-    resolved = _resolve_local_ref(spec, node, _seen=_seen | {ref})
+    resolved = _resolve_local_ref(spec, node, _seen=_seen | {ref}, _depth=_depth + 1)
     if resolved is None:
         return None
     # Preserve sibling overrides when present (OpenAPI 3.1).
@@ -278,13 +284,23 @@ def diff_openapi_specs(old_spec: dict[str, Any], new_spec: dict[str, Any]) -> di
 
 def validate_spec_url(url: str, *, allowed_hosts: Sequence[str] | None = None) -> str:
     """Validate an OpenAPI download URL (HTTPS only + host allowlist)."""
+    if not isinstance(url, str):
+        raise InvalidTargetError("Spec URL must be a string.")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        raise InvalidTargetError("Spec URL must not contain control characters.")
     cleaned = url.strip()
+    if "\\" in cleaned or any(ch.isspace() for ch in cleaned):
+        raise InvalidTargetError("Spec URL must not contain backslashes or whitespace.")
     parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme != "https":
         raise InvalidTargetError(f"Refusing non-HTTPS spec URL scheme '{parsed.scheme or 'missing'}'.")
     host = (parsed.hostname or "").rstrip(".").lower()
     if not host:
         raise InvalidTargetError("Spec URL is missing a hostname.")
+    try:
+        _ = parsed.port
+    except ValueError as exc:
+        raise InvalidTargetError(f"Invalid port in spec URL: {exc}") from exc
     if parsed.username or parsed.password:
         raise InvalidTargetError("Spec URL must not embed credentials.")
     allow = {h.strip().rstrip(".").lower() for h in (allowed_hosts or DEFAULT_ALLOWED_SPEC_HOSTS) if h.strip()}
@@ -361,6 +377,8 @@ def fetch_openapi_spec(
         parsed = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise UniFiError("Downloaded OpenAPI spec is not valid UTF-8 JSON.") from exc
+    except RecursionError as exc:
+        raise UniFiError("Downloaded OpenAPI spec exceeded maximum nesting depth.") from exc
     if not isinstance(parsed, dict) or not isinstance(parsed.get("paths"), dict):
         raise UniFiError("Downloaded JSON does not look like an OpenAPI spec (missing 'paths').")
     return parsed

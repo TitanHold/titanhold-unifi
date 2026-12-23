@@ -1,4 +1,4 @@
-# UniFi API Snippets — Windows PowerShell 5.1+
+# UniFi API Snippets - Windows PowerShell 5.1+
 # Compatible with PowerShell 5.1 (no &&, no ??, preserves SystemDefault/TLS 1.3).
 # Dot-source to load helper functions:  . .\scripts\snippets\powershell.ps1
 # Never hardcode or print $env:UNIFI_API_KEY.
@@ -20,8 +20,8 @@ function Assert-UniFiHttpsUrl {
         throw "Invalid ${Label}: control characters are not allowed."
     }
     $trimmed = $Url.Trim()
-    if ($trimmed -match '[?#]' -or $trimmed -match '\s') {
-        throw "Invalid ${Label}: base URL must not contain query strings, fragments, or whitespace."
+    if ($trimmed -match '[\\?#]' -or $trimmed -match '\s') {
+        throw "Invalid ${Label}: base URL must not contain query strings, fragments, backslashes, or whitespace."
     }
     $parsed = $null
     if (-not [Uri]::TryCreate($trimmed, [UriKind]::Absolute, [ref]$parsed)) {
@@ -151,7 +151,7 @@ function Get-UniFiIspMetrics {
         [string]$Duration = '7d'
     )
     $safeDuration = Assert-UniFiIdentifier -Value $Duration -Label 'duration'
-    return Invoke-UniFiSiteManagerGet -Path "/v1/isp-metrics/$MetricType?duration=$safeDuration"
+    return Invoke-UniFiSiteManagerGet -Path "/v1/isp-metrics/${MetricType}?duration=$safeDuration"
 }
 
 function Get-UniFiSdWanConfigs {

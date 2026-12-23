@@ -34,7 +34,7 @@ Cloud Connector (`/v1/connector/consoles/{consoleId}/proxy/...`) is strictly **H
   $env:UNIFI_ACCESS_WEBHOOK_SECRET = "<your-webhook-secret>"
   uv run --offline python scripts/unifi_access_webhook_verify.py --body-file raw_body.json --signature "<header-value>"
   ```
-- Supports `t=<unix>,v1=<hex>` (with replay tolerance window), `sha256=<hex>`, and bare 64-char hex formats — confirm the exact header name and signing format against your installed UniFi Access version's docs.
+- **Unverified / Confirm in Tenant:** Supports `t=<unix>,v1=<hex>` (with replay tolerance window), `sha256=<hex>`, and bare 64-char hex formats — always confirm the exact header name and signing format against your installed UniFi Access version's developer documentation.
 
 ---
 

@@ -22,7 +22,9 @@ Two loopback-bound (`127.0.0.1`) compose stacks are provided so you can test `ti
 
 ## Quickstart A: UniFi OS Server (Full API + Cloud Connector)
 
-Recommended when running Docker/Podman on Linux (or WSL2 with cgroup v2 / Docker Desktop Linux containers):
+> **Isolation requirement:** `unifi-os-server` requires `cgroup: host`, writable `/sys/fs/cgroup:rw`, `NET_RAW`, and `NET_ADMIN` to run systemd inside the container. Run it **only on a dedicated VM or disposable test host** — never on a shared multi-tenant production host.
+
+Recommended when running Docker/Podman on a dedicated Linux VM (or WSL2 with cgroup v2 / Docker Desktop Linux containers):
 
 ```sh
 cd containers/unifi-os-server
@@ -41,20 +43,21 @@ uv run --offline python scripts/unifi_container_verify.py \
   --export-cert exports/unifi-os-server.pem
 ```
 
-Then open `https://127.0.0.1:11443` in your browser, complete the first-run setup wizard, mint a local API key under *Settings -> Control Plane -> Integrations*, export `UNIFI_LOCAL_API_KEY` (and `UNIFI_CA_BUNDLE=exports/unifi-os-server.pem`), and re-run with `--ca-bundle`:
+Then open `https://127.0.0.1:11443` in your browser, complete the first-run setup wizard, mint a local API key under *Settings -> Control Plane -> Integrations*, export `UNIFI_LOCAL_API_KEY` (and `UNIFI_LOCAL_CA_BUNDLE=exports/unifi-os-server.pem`, or `UNIFI_CA_BUNDLE`), and re-run with `--ca-bundle` and `--probe-auth`:
 
 ```sh
 uv run --offline python scripts/unifi_container_verify.py \
   --url https://127.0.0.1:11443 \
   --mode unifi-os-server \
-  --ca-bundle exports/unifi-os-server.pem
+  --ca-bundle exports/unifi-os-server.pem \
+  --probe-auth
 ```
 
 ---
 
 ## Quickstart B: UniFi Network Application + MongoDB (Lightweight / CI)
 
-Runs unprivileged on Docker, Podman, or `ubuntu-latest` GitHub Actions (tested automatically by `.github/workflows/container-smoke.yml`):
+Runs unprivileged (`no-new-privileges:true`, with MongoDB isolated on an `internal: true` Docker network) on Docker, Podman, or `ubuntu-latest` GitHub Actions (tested automatically by `.github/workflows/container-smoke.yml`):
 
 ```sh
 cd containers/unifi-network
@@ -91,4 +94,4 @@ uv run --offline python scripts/unifi_container_verify.py --url https://127.0.0.
 docker compose down -v   # removes containers and local test DB volumes
 ```
 
-> **Note on MongoDB initialization:** `init-mongo.sh` runs only on an empty `/data/db` volume. If you change `MONGO_PASS` after first start, recreate the volume with `docker compose down -v` and start again. MongoDB 8.0 requires a CPU with **AVX** support on `x86_64`.
+> **Note on MongoDB initialization:** `init-mongo.sh` runs only on an empty `/data/db` volume and rejects placeholder `CHANGE_ME*` passwords. If you change `MONGO_PASS` after first start, recreate the volume with `docker compose down -v` and start again. MongoDB 8.0 requires a CPU with **AVX** support on `x86_64`. Review whether the `clusterMonitor` role in `init-mongo.sh` can be omitted in your target UniFi Network version (**Unverified / Confirm in Tenant**).

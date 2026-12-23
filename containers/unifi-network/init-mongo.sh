@@ -21,6 +21,9 @@ const dbName = process.env.MONGO_DBNAME || "unifi";
 if (!rootUser || !rootPass || !appUser || !appPass) {
   throw new Error("Missing required MongoDB initialization environment variables.");
 }
+if (/^CHANGE_ME/i.test(rootPass) || /^CHANGE_ME/i.test(appPass)) {
+  throw new Error("Refusing placeholder CHANGE_ME MongoDB password. Set unique passwords in .env.");
+}
 
 const adminDb = db.getSiblingDB(authSource);
 adminDb.auth(rootUser, rootPass);
@@ -28,6 +31,7 @@ adminDb.createUser({
   user: appUser,
   pwd: appPass,
   roles: [
+    // Review clusterMonitor necessity in your target UniFi Network version (Unverified / Confirm in Tenant).
     "clusterMonitor",
     { db: dbName, role: "dbOwner" },
     { db: dbName + "_stat", role: "dbOwner" },
