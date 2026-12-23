@@ -769,6 +769,25 @@ class MockUniFiLab:
         plain = hmac.new(self.webhook_secret.encode("utf-8"), raw, hashlib.sha256).hexdigest()
         return raw, {"t_v1": f"t={now},v1={v1}", "sha256": f"sha256={plain}", "raw_hex": plain}, now
 
+    def public_connection_info(self) -> dict[str, Any]:
+        """Return non-sensitive connection metadata safe for CLI stdout logging."""
+        ca = str(self.ca_cert) if self.ca_cert else ""
+        return {
+            "base_url": self.base_url,
+            "ws_base_url": self.ws_base_url,
+            "ca_bundle": ca,
+            "tls": self.use_tls,
+            "env": {
+                "UNIFI_API_BASE_URL": self.base_url,
+                "UNIFI_ALLOW_CUSTOM_CLOUD_HOST": "1",
+                "UNIFI_CONSOLE_ID": "host-udm-1",
+                "UNIFI_CONSOLE_URL": self.base_url,
+                "UNIFI_CA_BUNDLE": ca,
+                "UNIFI_ACCESS_URL": self.base_url,
+                "UNIFI_LEGACY_USER": self.legacy_user,
+            },
+        }
+
     def connection_info(self) -> dict[str, Any]:
         """Return connection metadata and synthetic env var exports for local testing."""
         ca = str(self.ca_cert) if self.ca_cert else ""
