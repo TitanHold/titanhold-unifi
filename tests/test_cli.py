@@ -162,13 +162,13 @@ class TestCliAndScripts(unittest.TestCase):
             self.assertIn("[REDACTED]", req_buf.getvalue())
 
             # M-08: run_webhook_verify supports --env-file
-            hook_secret = "wh-env-secret"
+            fixture_val = "wh-env-fixture"
             env_p = Path(tmp) / "hook.env"
-            env_p.write_text(f"UNIFI_ACCESS_WEBHOOK_SECRET={hook_secret}\n", encoding="utf-8")
+            env_p.write_text(f"UNIFI_ACCESS_WEBHOOK_SECRET={fixture_val}\n", encoding="utf-8")
             body_p = Path(tmp) / "body.bin"
             raw_b = b'{"ev":"unlock"}'
             body_p.write_bytes(raw_b)
-            sig = "sha256=" + hmac.new(hook_secret.encode(), raw_b, hashlib.sha256).hexdigest()
+            sig = "sha256=" + hmac.new(fixture_val.encode(), raw_b, hashlib.sha256).hexdigest()
             wh_buf = io.StringIO()
             with mock.patch.dict("os.environ", {}, clear=True):
                 with redirect_stdout(wh_buf):

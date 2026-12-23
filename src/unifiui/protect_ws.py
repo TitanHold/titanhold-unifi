@@ -280,6 +280,7 @@ def stream_protect_events(
             ctx = ssl.create_default_context(cafile=ca_bundle)
         else:
             ctx = ssl.create_default_context()
+        ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     except (OSError, ssl.SSLError, ValueError) as exc:
         raise UniFiError(f"Failed to load TLS configuration: {exc}") from exc
 

@@ -796,7 +796,7 @@ def run_mock_server(argv: Sequence[str] | None = None) -> int:
         ws_port=args.ws_port,
         tls_dir=None if args.no_tls else args.tls_dir,
     ) as lab:
-        print(json.dumps(lab.connection_info(), indent=2), flush=True)
+        print(json.dumps(lab.public_connection_info(), indent=2), flush=True)
         try:
             if args.duration is not None:
                 time.sleep(max(0.0, args.duration))
