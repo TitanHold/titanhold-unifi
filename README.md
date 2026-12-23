@@ -1,8 +1,13 @@
 # titanhold-unifi
 
+> [!WARNING]
+> **Status: Alpha — Active Development, Not Ready for Public Use.** `titanhold-unifi` is in an early Alpha stage and under active development; APIs, scripts, schemas, and interfaces may change without notice and it is not yet ready for production or public use. Beta builds are planned for Q1 2027.
+
 A dual-use standalone repository **and** Antigravity plugin containing skills, reusable Python (`uv`) scripts, cross-platform shell snippets, and curated knowledge for everything related to **`unifi.ui.com`** and the UniFi API/console ecosystem.
 
-> **Status:** Initial scaffold (`0.1.0`). Official endpoint summaries were checked against Ubiquiti documentation (`developer.ui.com`) on `2026-12-21`. Early Access (`/ea`) and firmware-specific local routes are flagged inline and may change.
+Part of the TitanHold.ca infrastructure toolkit family.
+
+> **API Verification Note:** Official endpoint summaries were checked against Ubiquiti documentation (`developer.ui.com`) on `2026-12-21`. Early Access (`/ea`) and firmware-specific local routes are flagged inline and may change.
 
 ## What's Inside
 
