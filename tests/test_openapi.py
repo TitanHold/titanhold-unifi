@@ -74,6 +74,39 @@ class TestOpenApiTooling(unittest.TestCase):
         self.assertEqual(search_openapi_spec(NEW_SPEC, query="acl", method="POST"), [])
 
     def test_diff_detects_added_removed_and_changed(self) -> None:
+        # HELI-T5-26: reordering parameters without adding/removing must NOT emit empty diff
+        old_reord = {
+            "openapi": "3.1.0",
+            "info": {"version": "1.0"},
+            "paths": {
+                "/v1/items": {
+                    "get": {
+                        "parameters": [
+                            {"name": "a", "in": "query"},
+                            {"name": "b", "in": "query"},
+                        ]
+                    }
+                }
+            },
+        }
+        new_reord = {
+            "openapi": "3.1.0",
+            "info": {"version": "1.1"},
+            "paths": {
+                "/v1/items": {
+                    "get": {
+                        "parameters": [
+                            {"name": "b", "in": "query"},
+                            {"name": "a", "in": "query"},
+                        ]
+                    }
+                }
+            },
+        }
+        reord_diff = diff_openapi_specs(old_reord, new_reord)
+        self.assertEqual(reord_diff["summary"]["changed"], 0)
+        self.assertEqual(reord_diff["changed"], [])
+
         diff = diff_openapi_specs(OLD_SPEC, NEW_SPEC)
         self.assertEqual(diff["old_version"], "11.1.0")
         self.assertEqual(diff["new_version"], "11.2.0")
@@ -97,6 +130,10 @@ class TestOpenApiTooling(unittest.TestCase):
             validate_spec_url("https://evil.example.com/openapi.json")
         with self.assertRaises(InvalidTargetError):
             validate_spec_url("https://user:pass@developer.ui.com/openapi.json")
+        # HELI-T5-25: empty credentials rejected
+        for empty_cred in ("https://@developer.ui.com/openapi.json", "https://:@developer.ui.com/openapi.json"):
+            with self.assertRaises(InvalidTargetError):
+                validate_spec_url(empty_cred)
         # Trailing FQDN dot normalized cleanly
         self.assertEqual(
             validate_spec_url("https://developer.ui.com./network/openapi.json"),

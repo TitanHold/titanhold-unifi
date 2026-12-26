@@ -117,10 +117,22 @@ function Invoke-UniFiSiteManagerGet {
         [int]$TimeoutSec = 25
     )
     $safeBase = Assert-UniFiHttpsUrl -Url $BaseUrl -Label 'BaseUrl'
-    if ($Path -match '[\x00-\x1F\x7F]') {
-        throw 'Invalid Path: control characters are not allowed.'
+    if ($Path -match '[\x00-\x1F\x7F]' -or $Path -match '[\\#]') {
+        throw 'Invalid Path: control characters, backslashes, or fragments are not allowed.'
     }
-    $cleanPath = if ($Path.StartsWith('/')) { $Path } else { "/$Path" }
+    $qIndex = $Path.IndexOf('?')
+    if ($qIndex -ge 0) {
+        $rawPathPart = $Path.Substring(0, $qIndex)
+        $rawQueryPart = $Path.Substring($qIndex + 1)
+        if ($rawQueryPart -match '[?#\\]' -or $rawQueryPart -match '(?i)%(7f|[01][0-9a-f])') {
+            throw 'Invalid Path: disallowed characters in query string.'
+        }
+        $safePathPart = ConvertTo-UniFiSafeSubPath -SubPath $rawPathPart
+        $cleanPath = "/$safePathPart`?$rawQueryPart"
+    } else {
+        $safePathPart = ConvertTo-UniFiSafeSubPath -SubPath $Path
+        $cleanPath = "/$safePathPart"
+    }
     $uri = "$safeBase$cleanPath"
     $headers = Get-UniFiHeaders
     return Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -MaximumRedirection 0 -TimeoutSec $TimeoutSec

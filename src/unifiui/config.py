@@ -179,12 +179,6 @@ def load_config(
     explicit_env_file: bool | None = None,
 ) -> UniFiConfig:
     """Load UniFiConfig from an optional .env file and process environment without mutating os.environ."""
-    base_env = os.environ if environ is None else environ
-    merged: dict[str, str] = {}
-    if env_file is not None and environ is None:
-        merged.update(load_dotenv(env_file, mutate_environ=False))
-    merged.update(base_env)
-
     if explicit_env_file is None:
         if env_file is None:
             is_explicit = False
@@ -197,18 +191,31 @@ def load_config(
             is_explicit = not is_cwd_dotenv
     else:
         is_explicit = bool(explicit_env_file)
+
+    base_env = os.environ if environ is None else environ
+    merged: dict[str, str] = {}
+    if env_file is not None and (is_explicit or environ is None):
+        merged.update(load_dotenv(env_file, mutate_environ=False))
+    merged.update(base_env)
+
     if not is_explicit and env_file is not None and environ is None:
-        # Prevent an ambient CWD .env from redirecting credentials supplied in process env.
-        if (base_env.get("UNIFI_API_KEY") or "").strip() and "UNIFI_API_BASE_URL" not in base_env:
-            merged.pop("UNIFI_API_BASE_URL", None)
+        # Prevent an ambient CWD .env from redirecting credentials or overriding TLS trust bundles / default console.
+        has_proc_api_key = bool((base_env.get("UNIFI_API_KEY") or "").strip())
         has_proc_console_cred = any(
             (base_env.get(k) or "").strip()
             for k in ("UNIFI_LOCAL_API_KEY", "UNIFI_LEGACY_USER", "UNIFI_LEGACY_PASS")
         )
+        has_proc_access_tok = bool((base_env.get("UNIFI_ACCESS_TOKEN") or "").strip())
+        if has_proc_api_key and "UNIFI_API_BASE_URL" not in base_env:
+            merged.pop("UNIFI_API_BASE_URL", None)
         if has_proc_console_cred and "UNIFI_CONSOLE_URL" not in base_env:
             merged.pop("UNIFI_CONSOLE_URL", None)
-        if (base_env.get("UNIFI_ACCESS_TOKEN") or "").strip() and "UNIFI_ACCESS_URL" not in base_env:
+        if has_proc_access_tok and "UNIFI_ACCESS_URL" not in base_env:
             merged.pop("UNIFI_ACCESS_URL", None)
+        if has_proc_api_key or has_proc_console_cred or has_proc_access_tok:
+            for sensitive_override in ("UNIFI_CA_BUNDLE", "UNIFI_LOCAL_CA_BUNDLE", "UNIFI_CONSOLE_ID"):
+                if sensitive_override not in base_env:
+                    merged.pop(sensitive_override, None)
 
     raw_channel = (merged.get("UNIFI_API_CHANNEL") or "").strip().lower()
     if not raw_channel:

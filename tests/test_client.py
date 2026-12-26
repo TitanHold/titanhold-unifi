@@ -594,10 +594,75 @@ class TestClient(unittest.TestCase):
             "https://0.0.0.0",
             "https://224.0.0.1",
             "https://api.ui.com",
+            # CARB-T5-01: dotless decimal/hex/octal IPv4, 6to4, Teredo, RFC 5737/6890
+            "https://134744072",
+            "https://0x08080808",
+            "https://01002004010",
+            "https://[2002:0808:0808::]",
+            "https://[2001:0000:4136:e378:8000:63bf:3fff:fdd2]",
+            "https://198.51.100.10",
+            "https://192.0.0.1",
         ):
             self.assertFalse(is_allowed_insecure_local_host(denied), msg=f"Should deny {denied}")
             with self.assertRaises(InvalidTargetError, msg=f"Client allowed insecure=True for {denied}"):
                 UniFiClient(api_key="k", base_url=denied, insecure=True, transport=FakeTransport([]))
+        for extra_allowed in ("https://100.64.0.1", "https://[fd00::1]"):
+            self.assertTrue(is_allowed_insecure_local_host(extra_allowed), msg=f"Should allow {extra_allowed}")
+
+        # NEON-T5-07: camelCase Integration API v1 credential fields redacted
+        camel_sample = {
+            "passphrase": "cp1",
+            "presharedKey": "cp2",
+            "sharedSecret": "cp3",
+            "password": "cp4",
+            "privateKey": "cp5",
+            "apiKey": "cp6",
+            "accessToken": "cp7",
+            "secret": "cp8",
+            "webhookSecret": "cp9",
+            "radiusSecret": "cp10",
+            "xApiKey": "cp11",
+            "nested": {"preSharedKey": "cp12"},
+            "displayName": "keep-me",
+        }
+        camel_scrubbed = redact_payload(camel_sample)
+        camel_text = json.dumps(camel_scrubbed)
+        for idx in range(1, 13):
+            self.assertNotIn(f"cp{idx}", camel_text)
+        self.assertEqual(camel_scrubbed["displayName"], "keep-me")
+
+        # HELI-T5-25: empty userinfo segments rejected
+        for empty_cred_url in ("https://@127.0.0.1:8443", "https://:@127.0.0.1:8443"):
+            with self.assertRaises(InvalidTargetError, msg=f"Allowed empty creds {empty_cred_url}"):
+                validate_https_url(empty_cred_url)
+
+        # NEON-T5-06 / HELI-T5-11: ambient CWD .env cannot inject CA bundles or console_id; explicit env_file works with environ=
+        with tempfile.TemporaryDirectory() as tmp2:
+            env2 = Path(tmp2) / ".env"
+            env2.write_text(
+                "UNIFI_CA_BUNDLE=/evil/ca.pem\n"
+                "UNIFI_LOCAL_CA_BUNDLE=/evil/local.pem\n"
+                "UNIFI_CONSOLE_ID=evil-console\n"
+                "UNIFI_API_KEY=file-key\n",
+                encoding="utf-8",
+            )
+            old_cwd2 = os.getcwd()
+            try:
+                os.chdir(tmp2)
+                with mock.patch.dict(os.environ, {"UNIFI_API_KEY": "proc-key"}, clear=True):
+                    c_amb = load_config(".env")
+                    self.assertEqual(c_amb.ca_bundle, "")
+                    self.assertEqual(c_amb.local_ca_bundle, "")
+                    self.assertEqual(c_amb.console_id, "")
+                # Explicit env_file must load even when caller passes environ=...
+                explicit_p = Path(tmp2) / "explicit.env"
+                explicit_p.write_text(env2.read_text(encoding="utf-8"), encoding="utf-8")
+                c_exp_env = load_config(explicit_p, environ={"UNIFI_API_CHANNEL": "ea"})
+                self.assertEqual(c_exp_env.api_key, "file-key")
+                self.assertEqual(c_exp_env.ca_bundle, "/evil/ca.pem")
+                self.assertEqual(c_exp_env.api_channel, "ea")
+            finally:
+                os.chdir(old_cwd2)
 
     def test_p2_bounds_control_chars_non_ascii_pagination_and_deadline(self) -> None:
         # validate_https_url rejects CRLF, control chars, backslashes, and whitespace

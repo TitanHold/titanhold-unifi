@@ -175,6 +175,7 @@ def audit_inventory(
     device_count = 0
     offline_devices = 0
     unknown_device_states = 0
+    malformed_device_entries = 0
     has_host_ids = False
     host_ids_with_devices: set[str] = set()
     explicit_empty_offline_hosts: set[str] = set()
@@ -188,6 +189,7 @@ def audit_inventory(
         valid_in_group = 0
         for dev in nested:
             if not isinstance(dev, dict):
+                malformed_device_entries += 1
                 continue
             valid_in_group += 1
             device_count += 1
@@ -211,6 +213,11 @@ def audit_inventory(
         | ({hid for hid in offline_host_ids if hid not in host_ids_with_devices} if has_host_ids else set())
     )
 
+    malformed_note = (
+        f"; {malformed_device_entries} malformed device entr{'y' if malformed_device_entries == 1 else 'ies'}"
+        if malformed_device_entries > 0
+        else ""
+    )
     if device_count == 0:
         _add_finding(
             findings,
@@ -218,7 +225,7 @@ def audit_inventory(
             target="devices",
             check="device_inventory",
             status="unknown",
-            detail="No devices reported in inventory snapshot.",
+            detail=f"No valid devices reported in inventory snapshot{malformed_note}.",
         )
     elif offline_devices > 0:
         extra = (
@@ -232,9 +239,9 @@ def audit_inventory(
             target="devices",
             check="device_inventory",
             status="critical",
-            detail=f"{offline_devices} of {device_count} device(s) offline ({unknown_device_states} unknown){extra}.",
+            detail=f"{offline_devices} of {device_count} device(s) offline ({unknown_device_states} unknown){malformed_note}{extra}.",
         )
-    elif unknown_device_states > 0:
+    elif unknown_device_states > 0 or malformed_device_entries > 0:
         extra = (
             f"; offline host(s) with no reported devices: {', '.join(unaccounted_offline_hosts)}"
             if unaccounted_offline_hosts
@@ -246,7 +253,7 @@ def audit_inventory(
             target="devices",
             check="device_inventory",
             status="unknown",
-            detail=f"{unknown_device_states} of {device_count} device(s) have unknown status{extra}.",
+            detail=f"{unknown_device_states} of {device_count} device(s) have unknown status{malformed_note}{extra}.",
         )
     elif unaccounted_offline_hosts:
         _add_finding(
