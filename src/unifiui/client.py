@@ -31,24 +31,71 @@ _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9._:@-]+\Z")
 _ALLOWED_APPS = frozenset({"network", "protect", "access", "talk", "connect", "innerspace"})
 _FORBIDDEN_ENCODED_RE = re.compile(r"%(?:2e|2f|5c|7f|[01][0-9a-f])", re.IGNORECASE)
 _INSECURE_LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal")
+_NUMERIC_LABEL_RE = re.compile(r"^(?:0x[0-9a-f]+|[0-9]+)\Z", re.IGNORECASE)
+_SINGLE_LABEL_HOST_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
+_PRIVATE_V4_NETWORKS = (
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("169.254.0.0/16"),
+    ipaddress.ip_network("100.64.0.0/10"),
+)
+_PRIVATE_V6_NETWORKS = (
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+    ipaddress.ip_network("fe80::/10"),
+)
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
 _SENSITIVE_RESPONSE_KEYS = frozenset(
     {
         "x_passphrase",
+        "passphrase",
+        "wpa_passphrase",
         "wpa_psk",
         "x_psk",
+        "psk",
+        "preshared_key",
+        "pre_shared_key",
         "radius_secret",
+        "shared_secret",
+        "webhook_secret",
+        "signing_secret",
+        "client_secret",
+        "secret",
+        "secret_key",
         "x_password",
+        "password",
+        "wifi_password",
+        "admin_password",
+        "device_password",
+        "ssh_password",
+        "db_password",
         "x_iapp_key",
+        "iapp_key",
         "x_mgmt_key",
+        "mgmt_key",
         "x_ssh_keys",
+        "ssh_keys",
         "ipsec_psk",
         "snmp_community",
         "private_key",
+        "encryption_key",
+        "master_key",
         "cookie",
         "set_cookie",
         "x_csrf_token",
+        "csrf_token",
         "authorization",
         "x_api_key",
+        "api_key",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth_token",
+        "bearer_token",
+        "session_token",
+        "rtsp_token",
     }
 )
 
@@ -115,7 +162,8 @@ def redact_secret(text: str, secrets: Sequence[str] = ()) -> str:
 
 
 def _is_sensitive_key(key: str) -> bool:
-    return key.strip().lower().replace("-", "_") in _SENSITIVE_RESPONSE_KEYS
+    normalized = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", key.strip()).lower().replace("-", "_")
+    return normalized in _SENSITIVE_RESPONSE_KEYS
 
 
 def _scrub_sensitive_value(val: Any, secrets: Sequence[str]) -> Any:
@@ -169,7 +217,7 @@ def validate_https_url(url: str, *, allow_http: bool = False) -> str:
         _ = parsed.port
     except ValueError as exc:
         raise InvalidTargetError(f"Invalid port in URL '{cleaned}': {exc}") from exc
-    if parsed.query or parsed.fragment or parsed.username or parsed.password:
+    if parsed.query or parsed.fragment or "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
         raise InvalidTargetError("Base URL must not contain credentials, query strings, or fragments.")
     return cleaned
 
@@ -196,7 +244,11 @@ def is_ubiquiti_cloud_host(url_or_host: str) -> bool:
 
 
 def is_allowed_insecure_local_host(url_or_host: str) -> bool:
-    """Return True only for loopback, private/link-local IPs, single-label, or LAN-suffix hosts."""
+    """Return True only for loopback, RFC1918/link-local/CGNAT/ULA IPs, single-label, or LAN-suffix hosts.
+
+    Rejects obfuscated dotless numeric/hex IPv4 forms (e.g. 134744072, 0x08080808),
+    6to4 (2002::/16), Teredo (2001::/32), RFC 5737/6890 special blocks, and public hosts.
+    """
     raw = (url_or_host or "").strip()
     if "://" in raw:
         host = urllib.parse.urlparse(raw).hostname or ""
@@ -205,17 +257,21 @@ def is_allowed_insecure_local_host(url_or_host: str) -> bool:
     norm = host.strip().strip("[]").rstrip(".").lower()
     if not norm or is_ubiquiti_cloud_host(norm):
         return False
+    if norm == "localhost":
+        return True
     try:
         ip = ipaddress.ip_address(norm)
     except ValueError:
-        if norm == "localhost" or "." not in norm:
-            return True
+        if "." not in norm:
+            if _NUMERIC_LABEL_RE.match(norm):
+                return False
+            return bool(_SINGLE_LABEL_HOST_RE.match(norm))
         return norm.endswith(_INSECURE_LOCAL_SUFFIXES)
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
-    if ip.is_unspecified or ip.is_multicast:
-        return False
-    return bool(ip.is_loopback or ip.is_private or ip.is_link_local)
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return any(ip.ipv4_mapped in net for net in _PRIVATE_V4_NETWORKS)
+        return any(ip in net for net in _PRIVATE_V6_NETWORKS)
+    return any(ip in net for net in _PRIVATE_V4_NETWORKS)
 
 
 def _iteratively_unquote_checked(value: str, label: str, *, max_rounds: int = 8) -> str:

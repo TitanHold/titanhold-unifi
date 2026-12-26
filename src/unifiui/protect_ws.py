@@ -33,6 +33,8 @@ from .client import (
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 MAX_FRAME_BYTES = 16 * 1024 * 1024
+MAX_NON_EVENT_FRAMES = 1024
+_FORBIDDEN_CLOSE_CODES = frozenset({1004, 1005, 1006, 1015})
 
 
 class WebSocketError(UniFiError):
@@ -63,7 +65,7 @@ def build_protect_ws_url(
         _ = parsed.port
     except ValueError as exc:
         raise InvalidTargetError(f"Invalid port in console URL: {exc}") from exc
-    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+    if "@" in parsed.netloc or parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
         raise InvalidTargetError("Console URL must not contain credentials, query strings, or fragments.")
     if parsed.path not in ("", "/"):
         raise InvalidTargetError(
@@ -367,6 +369,8 @@ def stream_protect_events(
             recv_buf = bytearray(leftover)
             frag_buf = bytearray()
             frag_opcode: int | None = None
+            frag_binary_bytes = 0
+            non_event_frames = 0
             awaiting_pong = False
 
             while True:
@@ -405,24 +409,35 @@ def stream_protect_events(
                         continue
                     if not chunk:
                         return
-                    awaiting_pong = False
                     recv_buf.extend(chunk)
                     continue
 
                 fin, opcode, payload = frame
 
-                if opcode == 0x8:  # Close -> echo valid status code only
-                    close_payload = payload[:2] if len(payload) >= 2 else b""
+                if opcode == 0x8:  # Close -> reject invalid 1-byte body, echo valid status code only
+                    if len(payload) == 1:
+                        raise WebSocketError("Invalid RFC 6455 Close frame: 1-byte payload is forbidden.")
+                    close_payload = b""
+                    if len(payload) >= 2:
+                        (close_code,) = struct.unpack("!H", payload[:2])
+                        if 1000 <= close_code <= 4999 and close_code not in _FORBIDDEN_CLOSE_CODES:
+                            close_payload = payload[:2]
                     try:
                         sock.sendall(encode_client_frame(close_payload, opcode=0x8))
                     except OSError:
                         pass
                     return
                 if opcode == 0x9:  # Ping -> Pong
+                    non_event_frames += 1
+                    if non_event_frames > MAX_NON_EVENT_FRAMES:
+                        raise WebSocketError("Exceeded maximum non-event WebSocket frames without yielding an event.")
                     sock.sendall(encode_client_frame(payload[:125], opcode=0xA))
                     continue
                 if opcode == 0xA:  # Pong
                     awaiting_pong = False
+                    non_event_frames += 1
+                    if non_event_frames > MAX_NON_EVENT_FRAMES:
+                        raise WebSocketError("Exceeded maximum non-event WebSocket frames without yielding an event.")
                     continue
                 if opcode >= 0x8:  # Reserved control opcode
                     raise WebSocketError(f"Unsupported WebSocket control opcode: {opcode:#x}.")
@@ -438,6 +453,8 @@ def stream_protect_events(
                             text = bytes(frag_buf).decode("utf-8", errors="replace")
                             frag_buf.clear()
                             frag_opcode = None
+                            awaiting_pong = False
+                            non_event_frames = 0
                             yield redact_secret(text, secrets)
                             count += 1
                             if max_events is not None and count >= max_events:
@@ -447,8 +464,15 @@ def stream_protect_events(
                                     pass
                                 return
                     elif frag_opcode == 0x2:
+                        non_event_frames += 1
+                        if non_event_frames > MAX_NON_EVENT_FRAMES:
+                            raise WebSocketError("Exceeded maximum non-event WebSocket frames without yielding an event.")
+                        frag_binary_bytes += len(payload)
+                        if frag_binary_bytes > MAX_FRAME_BYTES:
+                            raise WebSocketError("Fragmented binary WebSocket message exceeded safety cap.")
                         if fin:
                             frag_opcode = None
+                            frag_binary_bytes = 0
                     continue
 
                 if opcode in (0x1, 0x2):
@@ -457,6 +481,8 @@ def stream_protect_events(
                     if opcode == 0x1:
                         if fin:
                             text = payload.decode("utf-8", errors="replace")
+                            awaiting_pong = False
+                            non_event_frames = 0
                             yield redact_secret(text, secrets)
                             count += 1
                             if max_events is not None and count >= max_events:
@@ -470,8 +496,14 @@ def stream_protect_events(
                             frag_buf.clear()
                             frag_buf.extend(payload)
                     else:  # Binary frame (ignored for JSON text stream)
+                        non_event_frames += 1
+                        if non_event_frames > MAX_NON_EVENT_FRAMES:
+                            raise WebSocketError("Exceeded maximum non-event WebSocket frames without yielding an event.")
                         if not fin:
                             frag_opcode = 0x2
+                            frag_binary_bytes = len(payload)
+                            if frag_binary_bytes > MAX_FRAME_BYTES:
+                                raise WebSocketError("Fragmented binary WebSocket message exceeded safety cap.")
                     continue
 
                 raise WebSocketError(f"Unsupported WebSocket data opcode: {opcode:#x}.")

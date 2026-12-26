@@ -2,6 +2,17 @@ services:
   unifi-db:
     image: docker.io/library/mongo:8.0.40@sha256:409c6c0c62512e19f2b24460e17d5114ed147d555ef4b782d72c902cb816c81c
     container_name: unifi-db
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        case "$$MONGO_INITDB_ROOT_PASSWORD:$$MONGO_PASS" in
+          [Cc][Hh][Aa][Nn][Gg][Ee]_[Mm][Ee]*|*:[Cc][Hh][Aa][Nn][Gg][Ee]_[Mm][Ee]*)
+            printf '%s\n' "ERROR: Refusing placeholder CHANGE_ME MongoDB password. Set unique passwords in .env." >&2
+            exit 1
+            ;;
+        esac
+        exec docker-entrypoint.sh mongod
     environment:
       - MONGO_INITDB_ROOT_USERNAME=${MONGO_INITDB_ROOT_USERNAME:?Set MONGO_INITDB_ROOT_USERNAME in .env}
       - MONGO_INITDB_ROOT_PASSWORD=${MONGO_INITDB_ROOT_PASSWORD:?Set MONGO_INITDB_ROOT_PASSWORD in .env}

@@ -102,6 +102,17 @@ class TestAuditAndHtml(unittest.TestCase):
         r_none = audit_inventory(inv_online, isp_metrics={"data": None}, sdwan_configs={"data": {"nested": []}})
         self.assertEqual(r_none["overall_status"], "unknown")
         self.assertLess(r_none["verified_healthy_pct"], 100.0)
+        # HELI-T5-26: non-dict device entry alongside online device must NOT report healthy
+        inv_corrupt_dev = {
+            "hosts": [{"id": "h1", "reportedState": {"state": "connected", "version": "5.0.3"}}],
+            "sites": [{"siteId": "s1"}],
+            "devices": [{"hostId": "h1", "devices": [{"status": "online"}, "corrupt"]}],
+        }
+        r_corrupt = audit_inventory(inv_corrupt_dev)
+        dev_corrupt = [f for f in r_corrupt["findings"] if f["check"] == "device_inventory"][0]
+        self.assertEqual(dev_corrupt["status"], "unknown")
+        self.assertIn("malformed", dev_corrupt["detail"])
+
         # Critical packet loss alongside NaN in another period must remain critical
         r_mixed = audit_inventory(
             inv_online,
@@ -180,6 +191,10 @@ class TestProtectWs(unittest.TestCase):
             build_protect_ws_url("http://192.0.2.10")
         # Standard RFC 6455 Section 1.3 test vector
         self.assertEqual(compute_ws_accept("dGhlIHNhbXBsZSBub25jZQ=="), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=")
+        # HELI-T5-25: empty credentials rejected on WS URL
+        for empty_cred in ("https://@192.0.2.10", "https://:@192.0.2.10"):
+            with self.assertRaises(InvalidTargetError):
+                build_protect_ws_url(empty_cred)
         # H-02: refuse insecure=True for trailing dot and apex ui.com
         from unifiui.protect_ws import stream_protect_events
 
@@ -608,19 +623,42 @@ class TestNewParityScripts(unittest.TestCase):
             finally:
                 th.join(timeout=3.0)
 
-        # 1-byte Close payload echoes empty Close (b"")
-        echoed_close: list[bytes] = []
-
+        # CARB-T5-19: 1-byte Close payload is a protocol violation (RFC 6455 Section 5.5.1)
         def _one_byte_close(conn: socket.socket) -> None:
             conn.sendall(_server_frame(b"\x03", opcode=0x8))
+
+        with self.assertRaises(WebSocketError):
+            _run_ws(_one_byte_close, duration_seconds=2.0, timeout_seconds=1.0)
+
+        # Forbidden Close status code (1005) echoes empty Close payload (b"")
+        echoed_close: list[bytes] = []
+
+        def _forbidden_close_code(conn: socket.socket) -> None:
+            import struct
+
+            conn.sendall(_server_frame(struct.pack("!H", 1005), opcode=0x8))
             data = conn.recv(1024)
             if data:
                 _, op, payload = decode_frame_from_stream(io.BytesIO(data).read, allow_masked=True)
                 self.assertEqual(op, 0x8)
                 echoed_close.append(payload)
 
-        self.assertEqual(_run_ws(_one_byte_close, duration_seconds=2.0, timeout_seconds=1.0), [])
+        self.assertEqual(_run_ws(_forbidden_close_code, duration_seconds=2.0, timeout_seconds=1.0), [])
         self.assertEqual(echoed_close, [b""])
+
+        # Fragmented binary stream exceeding MAX_NON_EVENT_FRAMES aborts with WebSocketError
+        def _frag_binary_flood(conn: socket.socket) -> None:
+            from unifiui.protect_ws import MAX_NON_EVENT_FRAMES
+
+            conn.sendall(_server_frame(b"\x01", opcode=0x2, fin=False))
+            for _ in range(MAX_NON_EVENT_FRAMES + 5):
+                try:
+                    conn.sendall(_server_frame(b"\x02", opcode=0x0, fin=False))
+                except OSError:
+                    break
+
+        with self.assertRaises(WebSocketError):
+            _run_ws(_frag_binary_flood, duration_seconds=None, timeout_seconds=1.0)
 
         # Idle stream with duration_seconds=None sends Ping keepalive then raises WebSocketError
         saw_ping: list[int] = []

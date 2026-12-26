@@ -128,16 +128,16 @@ jobs:
       - name: Run PSScriptAnalyzer under Windows PowerShell 5.1
         shell: powershell
         run: |
-          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
-            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Repository PSGallery -Force -Confirm:$false -ErrorAction Stop
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object { $_.Version -eq '1.25.0' })) {
+            Install-Module -Name PSScriptAnalyzer -RequiredVersion '1.25.0' -Scope CurrentUser -Repository PSGallery -Force -Confirm:$false -ErrorAction Stop
           }
-          Import-Module PSScriptAnalyzer -ErrorAction Stop
+          Import-Module PSScriptAnalyzer -RequiredVersion '1.25.0' -ErrorAction Stop
           Invoke-ScriptAnalyzer -Path ./scripts/snippets/powershell.ps1 -Settings ./PSScriptAnalyzerSettings.psd1 -EnableExit
       - name: Run PSScriptAnalyzer under PowerShell 7+ (pwsh)
         shell: pwsh
         run: |
-          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
-            Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Repository PSGallery -Force -Confirm:$false -ErrorAction Stop
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer | Where-Object { $_.Version -eq '1.25.0' })) {
+            Install-Module -Name PSScriptAnalyzer -RequiredVersion '1.25.0' -Scope CurrentUser -Repository PSGallery -Force -Confirm:$false -ErrorAction Stop
           }
-          Import-Module PSScriptAnalyzer -ErrorAction Stop
+          Import-Module PSScriptAnalyzer -RequiredVersion '1.25.0' -ErrorAction Stop
           Invoke-ScriptAnalyzer -Path ./scripts/snippets/powershell.ps1 -Settings ./PSScriptAnalyzerSettings.psd1 -EnableExit

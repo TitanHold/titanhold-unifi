@@ -66,7 +66,7 @@ _unifi_validate_https_url() {
 }
 
 _unifi_curl() {
-  curl --proto '=https' --proto-redir '=https' --max-redirs 0 --connect-timeout 10 --max-time 25 -fsS "$@"
+  curl -g --proto '=https' --proto-redir '=https' --max-redirs 0 --connect-timeout 10 --max-time 25 -fsS "$@"
 }
 
 _unifi_validate_id() {
@@ -84,15 +84,15 @@ _unifi_validate_subpath() {
   _sp="${1#/}"
   _bs="$(printf '\134')"
   case "${_sp}" in
-    ""|*"${_bs}"*|*'?'*|*'#'*|*//*|*"/./"*|*"/../"*|"./"*|"../"*|*"/."|*"/.."|"."|"..")
+    ""|*"${_bs}"*|*'?'*|*'#'*|*'['*|*']'*|*'{'*|*'}'*|*//*|*"/./"*|*"/../"*|"./"*|"../"*|*"/."|*"/.."|"."|"..")
       printf '%s\n' "ERROR: Invalid subpath." >&2
       return 1
       ;;
   esac
-  # Reject percent-encoding recursion (%25), dots, slashes, backslashes, DEL, and control bytes
+  # Reject percent-encoding recursion (%25), dots, slashes, backslashes, query/fragment, DEL, and control bytes
   _sp_lc="$(printf '%s' "${_sp}" | tr '[:upper:]' '[:lower:]')"
   case "${_sp_lc}" in
-    *%25*|*%2e*|*%2f*|*%5c*|*%7f*|*%0[0-9a-f]*|*%1[0-9a-f]*)
+    *%25*|*%2e*|*%2f*|*%5c*|*%3f*|*%23*|*%7f*|*%0[0-9a-f]*|*%1[0-9a-f]*)
       printf '%s\n' "ERROR: Subpath contains forbidden percent-encoded sequence." >&2
       return 1
       ;;

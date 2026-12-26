@@ -31,8 +31,6 @@ adminDb.createUser({
   user: appUser,
   pwd: appPass,
   roles: [
-    // Review clusterMonitor necessity in your target UniFi Network version (Unverified / Confirm in Tenant).
-    "clusterMonitor",
     { db: dbName, role: "dbOwner" },
     { db: dbName + "_stat", role: "dbOwner" },
     { db: dbName + "_audit", role: "dbOwner" },

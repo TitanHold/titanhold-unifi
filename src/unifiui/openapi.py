@@ -232,7 +232,7 @@ def diff_openapi_specs(old_spec: dict[str, Any], new_spec: dict[str, Any]) -> di
         curr_pi, curr_op = new_ops[key]
         diffs: dict[str, Any] = {}
 
-        if prev.parameters != curr.parameters:
+        if set(prev.parameters) != set(curr.parameters):
             diffs["parameters_added"] = sorted(set(curr.parameters) - set(prev.parameters))
             diffs["parameters_removed"] = sorted(set(prev.parameters) - set(curr.parameters))
 
@@ -301,7 +301,7 @@ def validate_spec_url(url: str, *, allowed_hosts: Sequence[str] | None = None) -
         _ = parsed.port
     except ValueError as exc:
         raise InvalidTargetError(f"Invalid port in spec URL: {exc}") from exc
-    if parsed.username or parsed.password:
+    if "@" in parsed.netloc or parsed.username is not None or parsed.password is not None:
         raise InvalidTargetError("Spec URL must not embed credentials.")
     allow = {h.strip().rstrip(".").lower() for h in (allowed_hosts or DEFAULT_ALLOWED_SPEC_HOSTS) if h.strip()}
     if host not in allow:
